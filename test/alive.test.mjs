@@ -2,7 +2,7 @@
 // colour blending with its fallback, and the reduced/off modes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FOLD_MS, FLASH_MS, GROW_MS, PACKET_MS, SEND_MS, SLIDE_MS, addPacket, branchBudget, branchView, breath, createAlive, doneFade, dotRow, feedEvents, flicker, flickerNext, glyphSet, heartbeat, observeSessions, packetAt, sendTarget, shimmer, slideKey, slideOrder, spinFrames, toolKind, typeIn, wave } from "../src/tui/alive.mjs";
+import { END_MS, FOLD_MS, REPORT_MS, RETURN_MS, FLASH_MS, GROW_MS, PACKET_MS, SEND_MS, SLIDE_MS, addPacket, branchBudget, branchView, breath, createAlive, doneFade, dotRow, feedEvents, flicker, flickerNext, glyphSet, heartbeat, observeSessions, packetAt, sendTarget, shimmer, slideKey, slideOrder, spinFrames, toolKind, typeIn, wave } from "../src/tui/alive.mjs";
 import { laneRows } from "../src/tui/lanes.mjs";
 import { mix, setTheme } from "../src/tui/draw.mjs";
 import { gw, graphemes, strWidth } from "../src/tui/width.mjs";
@@ -38,10 +38,12 @@ test("agent branches: grow, type in, steady; a finished one flashes ✓, folds b
   assert.equal(typing.run, 10); assert.equal(typing.mark, "spin"); assert.ok(typing.chars > 1 && typing.chars < 12);
   assert.equal(branchView({ born: 0, ended: 0 }, T0, 10).chars, Infinity, "there before the hub started: whole");
   const end = { born: 0, ended: T0 };
-  assert.deepEqual(branchView(end, T0 + 10, 10), { run: 10, chars: Infinity, mark: "done", flash: 1 - 10 / FLASH_MS, gone: false });
-  const fold = branchView(end, T0 + (FLASH_MS + FOLD_MS) / 2, 10);
+  // first the report goes back up the branch (see interact.test.mjs), then the ✓ flashes, then it folds
+  assert.equal(branchView(end, T0 + 10, 10).back, 9);
+  assert.deepEqual(branchView(end, T0 + RETURN_MS + 10, 10), { run: 10, chars: Infinity, mark: "done", flash: 1 - 10 / FLASH_MS, gone: false });
+  const fold = branchView(end, T0 + RETURN_MS + (FLASH_MS + FOLD_MS) / 2, 10);
   assert.ok(fold.run > 0 && fold.run < 10 && fold.chars === 0, "folding back");
-  assert.equal(branchView(end, T0 + FOLD_MS, 10).gone, true);
+  assert.equal(branchView(end, T0 + END_MS, 10).gone, true);
   assert.equal(branchView({ ...end, failed: true }, T0, 10).mark, "fail");
   // rows: the selected lane gets all, the others up to 3; the biggest give up rows first
   assert.deepEqual(branchBudget([5, 2, 6], 0, 99), [5, 2, 3]);
@@ -132,7 +134,7 @@ test("sessions: new agents grow, finished ones fold, a new lane fades in, done f
   assert.equal(A.agents.get("a:h1").ended, T0 + 1000);
   assert.equal(A.status.get("a").since, T0 + 1000);
   assert.equal(A.born.get("b"), T0 + 1000);
-  observeSessions(A, [{ ...a, helpers: [] }], T0 + 1000 + FOLD_MS + 1);
+  observeSessions(A, [{ ...a, helpers: [] }], T0 + 1000 + END_MS + REPORT_MS + 1);
   assert.equal(A.agents.has("a:h1"), false, "folded and gone");
 });
 

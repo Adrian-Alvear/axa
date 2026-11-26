@@ -17,9 +17,10 @@
 // Pure parts (ordering, bucketing, layout, time text) are exported for the tests.
 import { I, clean, cut, line, look, mix, width } from "./draw.mjs";
 import { graphemes } from "./width.mjs";
-import { DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, KIND_ROLE, PACKET_CAP, PULSE_MS, agentsOf, branchBudget, branchView, breath, doingSince, doneFade, dotRow, flicker, flickerNext, heartbeat, mergeCells, observeSessions, packetAt, pending, shimmer, slideOrder, sliding, spinFrames, typeIn, wave } from "./alive.mjs";
+import { ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, agentsOf, arcCells, branchBudget, branchView, breath, doingSince, doneFade, dotRow, fanSize, flicker, flickerNext, gateText, gateView, heartbeat, lastReport, linkCells, mergeCells, observeSessions, packetAt, pending, reportLine, shimmer, slideOrder, sliding, spinFrames, travelRow, treeOrder, typeIn, wave } from "./alive.mjs";
 
 export const LANE_IDLE_MS = 20 * 60_000; // a finished session leaves the lanes after this long idle
+export const LINK_SHOW_MS = 10 * 60_000; // a link that fired stays drawn (dim) this long
 export const STRIP_SPAN_MS = 15 * 60_000;
 const BLOCKS = "▁▂▃▄▅▆▇█";
 const NEEDS = ["waiting", "needs_trust"], TROUBLE = ["stuck", "failed", "limited"], BUSY = ["working", "starting"];
@@ -182,7 +183,9 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
   const info = lanes.map((s) => {
     const agents = runningAgents(s);
     const branches = A ? agentsOf(A, s.id) : agents.map((h) => ({ sid: s.id, h, born: 0, ended: 0 }));
-    return { s, word: laneWord(s), doing: laneDoing(s, ctx.question), time: laneTime(s, now), agents, branches, agentText: agents.length ? `+${agents.length} agent${agents.length > 1 ? "s" : ""}` : "" };
+    // agents started together: "⇉ 5 in parallel" while they run
+    const fan = fanSize(s.helpers);
+    return { s, word: laneWord(s), doing: laneDoing(s, ctx.question), time: laneTime(s, now), agents, branches, agentText: fan >= 2 ? `${G.fan} ${fan} in parallel` : agents.length ? `+${agents.length} agent${agents.length > 1 ? "s" : ""}` : "" };
   });
   const L = laneLayout(cols, {
     nameW: Math.min(16, Math.max(5, ...info.map((x) => width(x.s.mode === "axa" ? "AXA" : clean(x.s.name))))),
@@ -203,7 +206,10 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
   // agents hang off their lane as branches when every lane fits: the selected lane shows all of them, the others
   // up to 3 (and "+N more"); fewer when the rows run out
   const B = L.nameW + 1; // a branch's run: its agent's glyph sits under the lane's strip
-  const views = info.map((x) => x.branches.map((b) => [b, full ? branchView(b, now, B) : stillView(b, now, B, color)]).filter(([, v]) => !v.gone));
+  // (sub-agents right under the agent that started them, one level deeper: their run is shorter, the marks line up)
+  // (one column less than B: the cell after the run carries an agent-to-agent arc; the marks keep their column)
+  const runOf = (depth) => Math.max(1, B - 1 - 2 * Math.min(depth, 3));
+  const views = info.map((x) => treeOrder(x.branches).map(({ b, depth }) => [b, full ? branchView(b, now, runOf(depth)) : stillView(b, now, runOf(depth), color), Math.min(depth, 3)]).filter(([, v]) => !v.gone));
   const room = L.doing && cols >= 50 && fitsAll ? rows - lanes.length - footer - (nSessions ? 0 : 1) : 0;
   const want = branchBudget(views.map((v) => v.length), lanes.findIndex((s) => s.id === ctx.selId), room);
   // packets on a track `cells` long (the strip's cells or a branch's run)
@@ -253,10 +259,19 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     for (const [c, p] of flying((p) => p.lane === s.id && (p.track === `l:${s.id}` || !shownAgents.has(p.track)), cells.length)) cells[c] = [G.packet, KIND_ROLE[p.kind]];
     segs.push(...mergeCells(cells), head, [fit(x.word, L.statusW), wordRole]);
     const hint = sel && s.status === "waiting" && s.choices;
+    // a gate on it (◫ while it runs; a green or amber flash as it ends), or an agent's report coming back
+    const gv = gateView(s.gate, color ? A?.gateFlash.get(s.id) : null, now);
+    const rep = !hint && !gv && color && A ? lastReport(A, s.id, now) : null;
+    if (gv && gv.state === "running") { if (color) wake(); } else if (gv) wake();
+    if (rep) wake(full ? FRAME_MS : rep.ended + REPORT_MS - now);
     if (L.doing) {
       const dRole = NEEDS.includes(s.status) ? "waitSoft" : TROUBLE.includes(s.status) ? "stuck" : BUSY.includes(s.status) ? "text" : "dim";
       const since = A ? doingSince(A, s.id, x.doing, now) : 0;
       if (hint && L.doingW >= width(HINT) + 8) { const d = cut(x.doing, L.doingW - width(HINT) - 2); segs.push([" ", ""], [d, dRole], ["  ", ""], [fit(HINT, L.doingW - width(d) - 2), "key"]); }
+      else if (gv) {
+        const gr = gv.state === "pass" ? mix("hi", "done", gv.t) : gv.state === "back" ? mix("waitHi", "wait", gv.t) : color ? mix("accent", "hi", wave(now + phaseOf(s.id), 1400)) : "accent";
+        segs.push([" ", ""], [fit(gateText(gv, x.doing, set), L.doingW), gr]);
+      } else if (rep) segs.push([" ", ""], [fit(reportLine(rep.h, rep.failed, set), L.doingW), rep.failed ? "stuck" : "done"]);
       else if (busy && full && x.doing) {
         // working: the text types in when it changes, and the shimmer slides over it
         const typed = typeIn(x.doing, since, now), t = cut(typed, L.doingW);
@@ -270,10 +285,22 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     hits.push({ col0: 0, col1: cols, row0: R.length - 1, row1: R.length - 1, id: s.id });
     // its agents, as branches under it: each clickable (opens what it's doing)
     const more = views[k].length - vis.length;
-    vis.forEach(([b, v], j) => {
-      const last = j === vis.length - 1, h = b.h;
+    vis.forEach(([b, v, depth], j) => {
+      const h = b.h, rest = vis.slice(j + 1);
+      // └ when no sibling follows (before the tree steps back out); │ carries a top-level branch past sub-agents
+      const nextUp = rest.findIndex(([, , d]) => d < depth), sibs = (nextUp < 0 ? rest : rest.slice(0, nextUp)).some(([, , d]) => d === depth);
+      const last = !sibs, Bd = runOf(depth);
       const run = Array.from({ length: v.run }, () => [G.run, "frame"]);
       for (const [c, p] of flying((p) => p.track === `a:${h.id}`, run.length)) run[c] = [G.packet, KIND_ROLE[p.kind]];
+      // its report going back up the branch: ✓ (or a red ✕) from its mark to where it meets the lane
+      let tee = [last ? G.end : G.tee, "frame"];
+      if (v.back != null) {
+        const pk = b.failed ? [G.fail, "stuck"] : [G.done, "done"];
+        if (v.back >= 0 && v.back < run.length) run[v.back] = pk; else if (v.back < 0) tee = pk;
+        wake();
+      }
+      const indent = [];
+      for (let d = 0; d < depth; d++) indent.push([d === 0 && rest.some(([, , dd]) => dd === 0) ? G.vbar : " ", "frame"], [" ", ""]);
       const mark = v.mark === "spin" ? [full ? breath(now + phaseOf(h.id), frames) : G.still, "violet"]
         : v.mark === "done" ? [G.done, color ? mix("hi", "done", 1 - v.flash) : "done"]
           : v.mark === "fail" ? [G.fail, color ? mix("hi", "stuck", 1 - v.flash) : "stuck"] : [" ", ""];
@@ -282,23 +309,53 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       const type = cut(String(h.type || "agent").split(":").pop(), 18), step = h.doing ? `  ${clean(h.doing)}` : "";
       const tg = graphemes(type), sg = graphemes(step), n = v.chars === Infinity ? Infinity : v.chars;
       const typeShown = n >= tg.length ? type : tg.slice(0, n).join(""), stepShown = n >= tg.length + sg.length ? step : n > tg.length ? sg.slice(0, n - tg.length).join("") : "";
-      const b2 = [[" ", ""], [last ? G.end : G.tee, "frame"], ...mergeCells(run), [" ".repeat(B - v.run), ""], [" ", ""], mark, [" ", ""], [typeShown, "violet"], [stepShown, "dim"]];
-      if (last && more > 0) b2.push([`  +${more} more`, "dim"]);
-      R.push({ segs: b2, on: null, lane: s.id, branch: true });
+      const b2 = [[" ", ""], ...indent, tee, ...mergeCells(run), [" ".repeat(Math.max(0, Bd - v.run)), ""]];
+      const arcIdx = b2.length;
+      b2.push([v.run >= Bd ? G.run : " ", "frame"], [" ", ""], mark, [" ", ""], [typeShown, "violet"], [stepShown, "dim"]);
+      if (j === vis.length - 1 && more > 0) b2.push([`  +${more} more`, "dim"]);
+      R.push({ segs: b2, on: null, lane: s.id, branch: true, agent: h.id, agentName: String(h.type || "").split(":").pop(), arcIdx });
       const col0 = 3 + B;
       hits.push({ col0, col1: cols - 1, row0: R.length - 1, row1: R.length - 1, id: s.id, agent: h.id });
     });
   }
-  // the commander's sends: a dot down the gutter, from its lane to the session it went to
+  // the gutter: links between sessions as a dim dotted connector (╭ ┊ ╰), drawn whatever the motion setting
+  const laneAt = (ref) => R.findIndex((r) => !r.branch && (ref.id ? r.lane === ref.id : ref.name && (r.name === ref.name || r.project === ref.name)));
+  for (const k of ctx.links || []) {
+    if (k.failed || (k.fired && now - k.fired > LINK_SHOW_MS)) continue;
+    const a = laneAt({ id: k.from }), b = laneAt({ id: k.to });
+    if (a < 0 || b < 0) continue;
+    for (const [y, ch] of linkCells(a, b, set)) if (R[y].segs[0][0] === " ") R[y].segs[0] = [ch, "frame"];
+  }
   if (A && full) {
-    for (const d of A.sends) {
+    // dots in the gutter: the commander's sends (down to the session), a session's done / needs-you (up to the
+    // commander), a link's hand-off (from lane to lane)
+    const cmdRow = R.findIndex((r) => !r.branch && lanes.find((s) => s.id === r.lane)?.mode === "axa");
+    const dots = [
+      ...A.sends.map((d) => ({ start: d.start, ms: SEND_MS, from: laneAt({ id: d.from }), to: laneAt(d.to), cell: [G.dot, "hi"] })),
+      ...A.ups.map((d) => ({ start: d.start, ms: SEND_MS, from: laneAt({ id: d.from }), to: cmdRow, cell: [G.dot, d.kind === "done" ? "done" : "waitHi"] })),
+      ...A.hops.map((d) => ({ start: d.start, ms: HOP_MS, from: laneAt(d.from), to: laneAt(d.to), cell: [G.dot, "accent"] })),
+    ];
+    for (const d of dots) {
       if (now < d.start) { wake(d.start - now); continue; }
-      const from = R.findIndex((r) => !r.branch && r.lane === d.from);
-      const to = R.findIndex((r) => !r.branch && (d.to.id ? r.lane === d.to.id : d.to.name && (r.name === d.to.name || r.project === d.to.name)));
-      if (from < 0 || to < 0) continue;
-      const y = dotRow(d, now, from, to);
+      if (d.from < 0 || d.to < 0 || d.from === d.to) continue;
+      const y = d.ms === SEND_MS ? dotRow(d, now, d.from, d.to) : travelRow(d.start, now, d.from, d.to, d.ms);
       if (y == null) continue;
-      R[y].segs[0] = [G.dot, "hi"];
+      R[y].segs[0] = d.cell;
+      wake();
+    }
+    // agent to agent: an arc between the two rows (just left of their marks) with a packet along it
+    for (const c of A.arcs) {
+      if (now < c.start) { wake(c.start - now); continue; }
+      if (now >= c.start + ARC_MS) continue;
+      const rowOf = (ref) => (ref == null ? R.findIndex((r) => !r.branch && r.lane === c.sid) : R.findIndex((r) => r.branch && r.lane === c.sid && (r.agent === ref || r.agentName === ref)));
+      let a = rowOf(c.from), b = rowOf(c.to);
+      if (a < 0 || b < 0) continue;
+      // from the lane itself (the lead messaging an agent): the arc starts on its first branch row
+      if (R[a].arcIdx == null) a += b > a ? 1 : -1;
+      if (a === b) continue;
+      for (const [y, ch] of arcCells(a, b, set)) if (R[y].arcIdx != null && [" ", G.run].includes(R[y].segs[R[y].arcIdx][0])) R[y].segs[R[y].arcIdx] = [ch, "violet"];
+      const y = travelRow(c.start, now, a, b, ARC_MS);
+      if (y != null && R[y].arcIdx != null) R[y].segs[R[y].arcIdx] = [G.packet, "pAgent"];
       wake();
     }
   }

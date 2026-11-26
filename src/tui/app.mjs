@@ -542,7 +542,7 @@ export async function runTui() {
     if (panel === "control") {
       if (W < 100 || h < 20) return [...listRows("sessions", 1, y0, W, h - 1), line([[" widen the window (100×26 or more) for the full control view", "dim"]], W)];
       const w = waitingOthers();
-      ctl = { motion: motionNow(), alive, glyphs, sessions: data.sessions, act, selId: ctlSelected()?.id, focusInput, input: cmdInput, nameOf, question, yesOpt, noOpt, waiting: w[0], waitingCount: w.length, armed: !!w[0] && approveArm.armed(armKey(w[0])), apHits: [], order: ctlOrder(), chats: data.chats, zone, chatSel, agentSel: ctlAgent, cmdStatus: commanderStatus(), mapHits: [], chatHits: [], y0, L: Math.round(W * 0.62), cmdMsgs: withNotices(cmdMsgs), cmdScroll, cmdSel: cmdSel?.dragged && cmdSel.scroll === cmdScroll ? cmdSel : null };
+      ctl = { motion: motionNow(), alive, glyphs, sessions: data.sessions, links: data.links, act, selId: ctlSelected()?.id, focusInput, input: cmdInput, nameOf, question, yesOpt, noOpt, waiting: w[0], waitingCount: w.length, armed: !!w[0] && approveArm.armed(armKey(w[0])), apHits: [], order: ctlOrder(), chats: data.chats, zone, chatSel, agentSel: ctlAgent, cmdStatus: commanderStatus(), mapHits: [], chatHits: [], y0, L: Math.round(W * 0.62), cmdMsgs: withNotices(cmdMsgs), cmdScroll, cmdSel: cmdSel?.dragged && cmdSel.scroll === cmdScroll ? cmdSel : null };
       const rowsOut = controlRows(ctl, W, h - 1);
       cmdScroll = ctl.cmdScroll;
       if (cmdSel && cmdSel.scroll !== cmdScroll) cmdSel = null; // the conversation scrolled: the selection goes
@@ -623,7 +623,7 @@ export async function runTui() {
       if (p.kind === "map") {
         // small: one calm row per session; zoomed or big enough: the full lanes
         const slim = slimWanted(c, zoomed);
-        wsMapCtx = { motion: motionNow(), alive, glyphs, sessions: data.sessions, act, selId: wsMapSel, question, mapHits: [], slim };
+        wsMapCtx = { motion: motionNow(), alive, glyphs, sessions: data.sessions, links: data.links, act, selId: wsMapSel, question, mapHits: [], slim };
         body = slim ? slimRows(wsMapCtx, b.w, b.h) : laneRows(wsMapCtx, b.w, b.h);
         const ls = laneSessions(data.sessions, wsMapSel);
         header = paneHeader({ kind: "map", w: c.w, focused, zoomed, label: `${ls.sessions} session${ls.sessions === 1 ? "" : "s"}` });

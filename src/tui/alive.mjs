@@ -6,6 +6,13 @@
 //   live strip     the newest cell lights up on each event; the commander's strip is a heartbeat; its sends
 //                  travel down the gutter as a dot to the session they went to
 //   slides         a lane that changes group slides to its new place; a new lane fades in
+// and how they interact (docs/tasks/map-interact.md):
+//   fan-out        agents a session starts together burst out a frame or two apart; "⇉ 5 in parallel" while they run
+//   report-back    a finished agent sends ✓ (or a red ✕) back up its branch; its lane reads "← security: done" a moment
+//   agent to agent a message or a sub-agent's spawn arcs between the two rows, a packet along it; sub-agents hang deeper
+//   gutter traffic a session's done / needs-you runs up to AXA; a link's hand-off runs from lane to lane along its
+//                  dotted connector
+//   gates          the verify or review gate shows ◫ on its lane while it runs: a green flash passes, amber sends back
 // Nothing moves when nothing happens. Motion "reduced" keeps only colour changes (pulses, flashes, fades);
 // "off" keeps everything still. The pure parts (positions over time, frames, colours) are exported for the tests;
 // createAlive() holds what the hub has seen (events, statuses, agents, order) so it knows what just changed.
@@ -15,6 +22,9 @@ export const FRAME_MS = 83; // one animation clock, ~12 fps, only while somethin
 export const PACKET_MS = 600, PACKET_CAP = 3;
 export const GROW_MS = 350, TYPE_CPS = 45, FLASH_MS = 400, FOLD_MS = 900;
 export const SLIDE_MS = 450, FADE_MS = 700, PULSE_MS = 600, DONE_MS = 2200, SEND_MS = 700;
+export const RETURN_MS = 650, REPORT_MS = 2600, END_MS = RETURN_MS + FOLD_MS; // a finished agent: back, then fold
+export const STAGGER_MS = 2 * FRAME_MS, FAN_MS = 5000; // agents started this close together are one fan-out
+export const ARC_MS = 1100, HOP_MS = 900, GATE_FLASH_MS = 1500;
 const PLAYBACK_MS = 1800, STALE_MS = 6000; // events arrive in batches (the activity poll): played back over this, in their own rhythm
 
 export const clamp01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t);
@@ -27,8 +37,10 @@ export const easeInOut = (t) => { t = clamp01(t); return t < 0.5 ? 2 * t * t : 1
 const SETS = { safe: ["·", "✢", "*", "✶", "✻", "✽"], ascii: [".", "+", "*", "x", "X", "#"] };
 export const glyphSet = (env = process.env) => (env.TERM === "linux" || /^(1|true|yes)$/i.test(env.AXA_ASCII || "") ? "ascii" : "safe");
 export const GLYPHS = {
-  safe: { packet: "•", dot: "•", head: "▏", done: "✓", fail: "✗", up: "╱", down: "╲", flat: "─", tee: "├", end: "└", run: "─", still: "✻" },
-  ascii: { packet: "o", dot: "o", head: "|", done: "v", fail: "x", up: "/", down: "\\", flat: "-", tee: "|", end: "`", run: "-", still: "*" },
+  safe: { packet: "•", dot: "•", head: "▏", done: "✓", fail: "✗", up: "╱", down: "╲", flat: "─", tee: "├", end: "└", run: "─", still: "✻",
+    fan: "⇉", gate: "◫", back: "←", vbar: "│", arcTop: "╮", arcBot: "╯", linkTop: "╭", linkBot: "╰", link: "┊" },
+  ascii: { packet: "o", dot: "o", head: "|", done: "v", fail: "x", up: "/", down: "\\", flat: "-", tee: "|", end: "`", run: "-", still: "*",
+    fan: "=>", gate: "#", back: "<-", vbar: "|", arcTop: ".", arcBot: "'", linkTop: ".", linkBot: "'", link: ":" },
 };
 // the ping-pong cycle: · ✢ * ✶ ✻ ✽ ✻ ✶ * ✢ (10 frames)
 export const spinFrames = (set = "safe") => { const s = SETS[set] || SETS.safe; return [...s, ...s.slice(1, -1).reverse()]; };
@@ -85,13 +97,24 @@ export function dotRow(d, now, from, to) {
   return Math.round(from + (to - from) * easeInOut(t));
 }
 
+// ---------- messages between agents ----------
+export const isMessage = (tool) => /(?:^|__)(SendMessage|send_message)$/.test(tool || "");
+// who a message went to: the tool's JSON input names it (to / recipient / agent_id / target)
+export function messageTarget(e) {
+  const m = /"(?:to|recipient|agent_id|target)"\s*:\s*"([^"]+)"/.exec(String(e.summary || ""));
+  return m ? m[1] : "";
+}
+
 // ---------- agent branches ----------
 // A branch `full` cells long: growing (the run draws out, then the label types in), steady, or finished (✓ flashes,
 // then the run folds back and the row goes). -> { run, chars (label graphemes shown), mark: "spin"|"done"|"fail"|"",
 // flash (0..1, 1 = brightest), gone }
 export function branchView(b, now, full) {
   if (b.ended) {
-    const dt = now - b.ended, mark = b.failed ? "fail" : "done";
+    // the report goes back first (a ✓ or ✕ runs up the branch to its lane), then the mark flashes, then it folds
+    const mark = b.failed ? "fail" : "done";
+    if (now - b.ended < RETURN_MS) return { run: full, chars: Infinity, mark, flash: 1, gone: false, back: backAt(now - b.ended, full) };
+    const dt = now - b.ended - RETURN_MS;
     if (dt < FLASH_MS) return { run: full, chars: Infinity, mark, flash: 1 - dt / FLASH_MS, gone: false };
     if (dt < FOLD_MS) return { run: Math.round(full * (1 - easeOut((dt - FLASH_MS) / (FOLD_MS - FLASH_MS)))), chars: 0, mark, flash: 0, gone: false };
     return { run: 0, chars: 0, mark: "", flash: 0, gone: true };
@@ -100,6 +123,81 @@ export function branchView(b, now, full) {
   if (dt < GROW_MS) return { run: Math.round(full * easeOut(dt / GROW_MS)), chars: 0, mark: "", flash: 0, gone: false };
   return { run: full, chars: dt === Infinity ? Infinity : Math.floor(((dt - GROW_MS) / 1000) * TYPE_CPS) + 1, mark: "spin", flash: 0, gone: false };
 }
+// the report-back packet `dt` ms after the agent finished, on a branch `len` cells long: from its far end (len - 1,
+// by the agent's mark) to -1 (the tee, where the branch meets its lane); null once it has arrived
+export function backAt(dt, len) {
+  const t = dt / RETURN_MS;
+  if (t < 0 || t >= 1 || len <= 0) return null;
+  return len - 1 - Math.min(len, Math.floor(easeInOut(t) * (len + 1)));
+}
+// what a finished agent says on its lane for a moment: "← security: done · found 2 issues" (a few words of its report)
+export function reportLine(h, failed, set = "safe") {
+  const G = GLYPHS[set] || GLYPHS.safe, name = String(h?.type || "agent").split(":").pop();
+  const words = String(h?.report || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const gist = words.slice(0, 6).join(" ") + (words.length > 6 ? "…" : "");
+  return `${G.back} ${name}: ${failed ? "failed" : "done"}${gist && gist.toLowerCase() !== "done" ? ` · ${gist}` : ""}`;
+}
+// Fan-out: the most agents running at once that started within FAN_MS of each other (a chain of starts, each
+// close to the one before); "⇉ 5 in parallel" when 2 or more
+export function fanSize(helpers, win = FAN_MS) {
+  const ts = (helpers || []).filter((h) => h.status === "running" && h.start).map((h) => h.start).sort((a, b) => a - b);
+  let best = ts.length ? 1 : 0, run = 1;
+  for (let i = 1; i < ts.length; i++) { run = ts[i] - ts[i - 1] <= win ? run + 1 : 1; best = Math.max(best, run); }
+  return best;
+}
+// when a new branch starts growing: agents that arrive together (one poll, or a few seconds apart) burst out one
+// after another, STAGGER_MS apart. `fan`: { t0, last } of the lane's current burst, or undefined
+export function staggerBorn(fan, now) {
+  if (!fan || now - fan.t0 > FAN_MS) return { born: now, fan: { t0: now, last: now } };
+  const born = Math.max(now, fan.last + STAGGER_MS);
+  return { born, fan: { t0: fan.t0, last: born } };
+}
+// Branches in tree order: each agent's sub-agents right under it, one level deeper -> [{ b, depth }]
+export function treeOrder(branches) {
+  const ids = new Set(branches.map((b) => b.h.id)), kids = new Map(), out = [];
+  for (const b of branches) { const p = ids.has(b.h.parent) && b.h.parent !== b.h.id ? b.h.parent : ""; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(b); }
+  const walk = (p, depth, seen) => { for (const b of kids.get(p) || []) { if (seen.has(b.h.id)) continue; seen.add(b.h.id); out.push({ b, depth }); walk(b.h.id, depth + 1, seen); } };
+  walk("", 0, new Set());
+  return out;
+}
+
+// ---------- connectors ----------
+// An arc between two rows (agent to agent), in one column: row -> glyph (╮ at the top, ╯ at the bottom, │ between)
+export function arcCells(a, b, set = "safe") {
+  const G = GLYPHS[set] || GLYPHS.safe, lo = Math.min(a, b), hi = Math.max(a, b), out = new Map();
+  if (lo === hi) return out;
+  for (let y = lo; y <= hi; y++) out.set(y, y === lo ? G.arcTop : y === hi ? G.arcBot : G.vbar);
+  return out;
+}
+// A link between two lanes, in the gutter: row -> glyph (╭ ┊ ╰), dim
+export function linkCells(a, b, set = "safe") {
+  const G = GLYPHS[set] || GLYPHS.safe, lo = Math.min(a, b), hi = Math.max(a, b), out = new Map();
+  if (lo === hi) return out;
+  for (let y = lo; y <= hi; y++) out.set(y, y === lo ? G.linkTop : y === hi ? G.linkBot : G.link);
+  return out;
+}
+// a packet along a path from row `from` to row `to` over `ms` (either way: down or up), or null when not on it
+export function travelRow(start, now, from, to, ms) {
+  const t = (now - start) / ms;
+  if (t < 0 || t >= 1) return null;
+  return Math.round(from + (to - from) * easeInOut(t));
+}
+
+// ---------- gates ----------
+// A session's gate (the daemon's { kind, at, result?, end? }) and when the hub saw it end -> what its lane shows:
+// { state: "running" | "pass" | "back", t (0..1 through the flash) } or null
+export function gateView(gate, flash, now) {
+  if (gate && !gate.result) return { state: "running", kind: gate.kind, t: 0 };
+  if (flash && now - flash.at < GATE_FLASH_MS) return { state: flash.result, kind: flash.kind, t: (now - flash.at) / GATE_FLASH_MS };
+  return null;
+}
+export const gateText = (v, doing, set = "safe") => {
+  const g = (GLYPHS[set] || GLYPHS.safe).gate, name = v.kind === "review" ? "review gate" : "verify gate";
+  if (v.state === "pass") return `${g} ${name} passed`;
+  if (v.state === "back") return `${g} ${name}: sent back${v.kind === "verify" ? " to check its work" : ""}`;
+  return v.kind === "verify" && /^verify gate/.test(doing || "") ? `${g} ${doing}` : `${g} ${name}${doing ? ` · ${doing}` : ""}`;
+};
+
 // how many branch rows each lane gets: the selected one all of its agents, the others up to `cap` (the rest says
 // "+N more"); when they don't fit in `budget` rows, the biggest give one up first
 export function branchBudget(counts, selIdx, budget, cap = 3) {
@@ -155,7 +253,8 @@ export const slideKey = (o, now) => (o.start ? o.from + (o.idx - o.from) * easeI
 
 // ---------- what the hub has seen ----------
 export function createAlive() {
-  return { primed: false, lastTs: 0, seen: new Set(), packets: [], sends: [], pulses: new Map(), status: new Map(), agents: new Map(), order: new Map(), born: new Map(), doing: new Map(), sessionsPrimed: false };
+  return { primed: false, lastTs: 0, seen: new Set(), packets: [], sends: [], pulses: new Map(), status: new Map(), agents: new Map(), order: new Map(), born: new Map(), doing: new Map(), sessionsPrimed: false,
+    ups: [], hops: [], arcs: [], fans: new Map(), gates: new Map(), gateFlash: new Map() };
 }
 const evKey = (e) => `${e.ts}|${e.terminal}|${e.event}|${e.tool || ""}|${e.agent_id || ""}|${e.summary || ""}`;
 // New events (the activity poll's list): packets, strip pulses, send dots. The first list only primes (what was
@@ -173,10 +272,16 @@ export function feedEvents(A, events, now) {
   if (!play.length) return 0;
   const t0 = Math.min(...play.map((e) => e.ts));
   A.sends = A.sends.filter((d) => now < d.start + SEND_MS);
+  A.hops = A.hops.filter((d) => now < d.start + HOP_MS);
+  A.arcs = A.arcs.filter((d) => now < d.start + ARC_MS);
   for (const e of play.sort((a, b) => a.ts - b.ts)) {
     const start = now + Math.min(PLAYBACK_MS, e.ts - t0);
     A.pulses.set(e.terminal, start);
+    // a link fired: the work goes from the session that finished (by name) to the next one
+    if (e.event === "ChainFired") { A.hops.push({ from: { name: e.from }, to: { id: e.terminal }, start }); continue; }
     if (e.event !== "PreToolUse") continue;
+    // one agent (or the session itself) messages another: an arc between their rows
+    if (isMessage(e.tool)) { const to = messageTarget(e); if (to) A.arcs.push({ sid: e.terminal, from: e.agent_id || null, to, start }); }
     A.packets = addPacket(A.packets, { track: e.agent_id ? `a:${e.agent_id}` : `l:${e.terminal}`, lane: e.terminal, kind: toolKind(e.tool), start }, now);
     if (isSend(e.tool)) A.sends.push({ from: e.terminal, to: sendTarget(e), start });
   }
@@ -191,20 +296,39 @@ export function observeSessions(A, sessions, now) {
     if (!s.alive) continue;
     const st = A.status.get(s.id);
     if (!st) { A.status.set(s.id, { status: s.status, since: 0 }); if (primed) A.born.set(s.id, now); }
-    else if (st.status !== s.status) A.status.set(s.id, { status: s.status, since: now });
+    else if (st.status !== s.status) {
+      A.status.set(s.id, { status: s.status, since: now });
+      // a session reports to the commander: done, or it needs you
+      if (s.mode !== "axa" && ["done", "waiting", "needs_trust"].includes(s.status)) A.ups.push({ from: s.id, kind: s.status === "done" ? "done" : "wait", start: now });
+    }
     for (const h of s.helpers || []) {
       const k = `${s.id}:${h.id}`, b = A.agents.get(k);
       if (h.status === "running") {
-        if (!b) A.agents.set(k, { sid: s.id, h, born: primed ? now : 0, ended: 0 });
-        else if (!b.ended) b.h = h;
+        if (!b) {
+          let born = 0;
+          if (primed) { const f = staggerBorn(A.fans.get(s.id), now); born = f.born; A.fans.set(s.id, f.fan); }
+          A.agents.set(k, { sid: s.id, h, born, ended: 0 });
+          // an agent's sub-agent: an arc from its parent as it starts
+          if (primed && h.parent) A.arcs.push({ sid: s.id, from: h.parent, to: h.id, start: born });
+        } else if (!b.ended) b.h = h;
       } else if (b && !b.ended) Object.assign(b, { ended: now, failed: h.status === "failed", h: { ...b.h, ...h } });
+      else if (b && h.status === "failed" && !b.failed && now - b.ended < RETURN_MS) Object.assign(b, { failed: true, h: { ...b.h, ...h } });
       live.add(k);
     }
+    // its gate: a new verify gate sends the work back (amber); a gate that ends passes or sends back
+    const g = s.gate, was = A.gates.get(s.id);
+    if (g && (!was || was.at !== g.at || (!was.result && g.result))) {
+      if (primed && g.result) A.gateFlash.set(s.id, { result: g.result, kind: g.kind, at: now });
+      else if (primed && g.kind === "verify" && !g.result) A.gateFlash.set(s.id, { result: "back", kind: g.kind, at: now });
+    }
+    A.gates.set(s.id, g ? { at: g.at, result: g.result } : null);
   }
   for (const [k, b] of A.agents) {
     if (!live.has(k) && !b.ended) Object.assign(b, { ended: now });
-    if (b.ended && now - b.ended > FOLD_MS) A.agents.delete(k);
+    if (b.ended && now - b.ended > END_MS + REPORT_MS) A.agents.delete(k);
   }
+  A.ups = A.ups.filter((u) => now < u.start + SEND_MS);
+  for (const [k, f] of A.gateFlash) if (now - f.at > GATE_FLASH_MS) A.gateFlash.delete(k);
   for (const [k, t] of A.born) if (now - t > FADE_MS) A.born.delete(k);
   if ((sessions || []).length) A.sessionsPrimed = true;
 }
@@ -233,4 +357,11 @@ export function doingSince(A, id, text, now) {
   return d.since;
 }
 // anything left to play: packets, sends or strip pulses still to start or running
-export const pending = (A, now) => A.packets.some((p) => now < p.start + PACKET_MS) || A.sends.some((d) => now < d.start + SEND_MS) || [...A.pulses.values()].some((t) => now < t + PULSE_MS);
+export const pending = (A, now) => A.packets.some((p) => now < p.start + PACKET_MS) || A.sends.some((d) => now < d.start + SEND_MS) || [...A.pulses.values()].some((t) => now < t + PULSE_MS)
+  || A.ups.some((d) => now < d.start + SEND_MS) || A.hops.some((d) => now < d.start + HOP_MS) || A.arcs.some((d) => now < d.start + ARC_MS);
+// the latest report-back on a lane still showing (an agent that ended under REPORT_MS ago), or null
+export function lastReport(A, sid, now) {
+  let best = null;
+  for (const b of A.agents.values()) if (b.sid === sid && b.ended && now - b.ended < REPORT_MS && (!best || b.ended > best.ended)) best = b;
+  return best;
+}
