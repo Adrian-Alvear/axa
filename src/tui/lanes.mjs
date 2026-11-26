@@ -278,7 +278,7 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     const gv = NEEDS.includes(s.status) ? null : gateView(s.gate, color ? A?.gateFlash.get(s.id) : null, now); // (what it asks you comes first)
     const rep = !hint && !gv && color && A ? reports.get(s.id) || null : null;
     if (gv && gv.state === "running") { if (color) calm(); } else if (gv) wake();
-    if (rep) wake(full ? FRAME_MS : rep.ended + REPORT_MS - now);
+    if (rep) wake(rep.ended + REPORT_MS - now); // (still text: the next frame it needs is when it goes)
     if (L.doing) {
       const dRole = NEEDS.includes(s.status) ? "waitSoft" : TROUBLE.includes(s.status) ? "stuck" : BUSY.includes(s.status) ? "text" : "dim";
       const since = A ? doingSince(A, s.id, x.doing, now) : 0;
@@ -322,8 +322,11 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       if (v.mark === "spin" && v.chars === Infinity && v.back == null) { if (full) calm(); } else if (v.mark === "spin" ? full : v.mark || v.run < Bd || v.chars !== Infinity) wake();
       // the label types in after the branch has grown
       const type = cut(String(h.type || "agent").split(":").pop(), 18), step = h.doing ? `  ${clean(h.doing)}` : "";
-      const tg = graphemes(type), sg = graphemes(step), n = v.chars === Infinity ? Infinity : v.chars;
-      const typeShown = n >= tg.length ? type : tg.slice(0, n).join(""), stepShown = n >= tg.length + sg.length ? step : n > tg.length ? sg.slice(0, n - tg.length).join("") : "";
+      let typeShown = type, stepShown = step;
+      if (v.chars !== Infinity) { // (typing in: split into graphemes only then)
+        const tg = graphemes(type), sg = graphemes(step), n = v.chars;
+        typeShown = n >= tg.length ? type : tg.slice(0, n).join(""); stepShown = n >= tg.length + sg.length ? step : n > tg.length ? sg.slice(0, n - tg.length).join("") : "";
+      }
       const b2 = [[" ", ""], ...indent, tee, ...mergeCells(run), [" ".repeat(Math.max(0, Bd - v.run)), ""]];
       const arcIdx = b2.length;
       b2.push([v.run >= Bd ? G.run : " ", "frame"], [" ", ""], mark, [" ", ""], [typeShown, "violet"], [stepShown, "dim"]);
