@@ -144,5 +144,5 @@ test("the hub's plain icons are all single-width (the bell too)", () => {
   const app = readFileSync(join(ROOT, "src/tui/app.mjs"), "utf8");
   assert.match(app, /\$\{ESC\}\[\?7l/);
   // each changed row is erased before it's written (not after: see test/hub-visual.test.mjs)
-  assert.match(app, /o \+= rowsOut\(rows, prevRows\);/);
+  assert.match(app, /o \+= rowsOut\(rows, prevRows, true\);/);
 });

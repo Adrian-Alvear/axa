@@ -48,7 +48,74 @@ export function nextBrief(notify = {}) {
 // wider than counted can't spill onto the next row. Each changed row is erased first (2K) and then written:
 // nothing from the previous screen is left behind, and the last column survives (an erase AFTER a full-width
 // row starts at the last column, where the cursor stays with autowrap off, and wiped it).
-export const rowsOut = (rows, prev = []) => rows.map((r, y) => (prev[y] === r ? "" : `${ESC}[${y + 1};1H${ESC}[0m${ESC}[2K${r}${ESC}[0m`)).join("");
+// With `patch`: a changed row whose old and new forms are both plain colour text of one-column characters, the
+// same width, is patched instead: only the runs of cells that changed are written (a packet moving one cell writes
+// a few bytes, not the row). The two strings are walked side by side, nothing allocated per cell. Anything else
+// (other escapes, wide or combining characters, a new width) is rewritten whole as above.
+export function rowsOut(rows, prev = [], patch = false) {
+  let o = "";
+  for (let y = 0; y < rows.length; y++) {
+    const r = rows[y], p = prev[y];
+    if (p === r) continue;
+    const d = patch && p != null ? patchRow(p, r, y) : null;
+    o += d ?? `${ESC}[${y + 1};1H${ESC}[0m${ESC}[2K${r}${ESC}[0m`;
+  }
+  return o;
+}
+// one column for sure: the ranges width.mjs's fast path trusts (no combining marks, no wide or emoji characters)
+const oneCol = (c) => (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0x2ff) || (c >= 0x2010 && c <= 0x2027) || (c >= 0x2030 && c <= 0x205f) || (c >= 0x2190 && c <= 0x23ff) || (c >= 0x2500 && c <= 0x27bf);
+const GAP = 4; // changed runs this close are written as one (a cursor move costs more than a few cells)
+// The bytes that turn row `a` into row `b` on screen row y, or null when that can't be done cell by cell. The
+// common start and end are skipped by plain character comparison; only the middle is walked cell by cell.
+export function patchRow(a, b, y) {
+  const na = a.length, nb = b.length;
+  let p = 0;
+  while (p < na && p < nb && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  let q = 0; // common end (it may not start inside an escape)
+  while (q < na - p && q < nb - p && a.charCodeAt(na - 1 - q) === b.charCodeAt(nb - 1 - q)) q++;
+  // back to the start of the cell / escape the difference is in
+  let i = 0, x = 0, sgr = "";
+  // walk the common start once (both rows are the same there): its column and colour
+  const esc = (s, k) => { // an SGR escape at k -> [end, codes] or null
+    if (s.charCodeAt(k + 1) !== 91) return null;
+    let j = k + 2;
+    while (j < s.length) { const d = s.charCodeAt(j); if ((d >= 48 && d <= 57) || d === 59) j++; else break; }
+    return s.charCodeAt(j) === 109 ? [j + 1, s.slice(k + 2, j)] : null;
+  };
+  const addSgr = (cur, codes) => (!codes || codes === "0" ? "" : cur ? `${cur};${codes}` : codes);
+  while (i < p) {
+    const c = b.charCodeAt(i);
+    if (c === 27) { const e = esc(b, i); if (!e) return null; if (e[0] > p) break; sgr = addSgr(sgr, e[1]); i = e[0]; continue; }
+    if (!oneCol(c)) return null;
+    if (i + 1 > p) break;
+    i++; x++;
+  }
+  // from here both rows are walked side by side
+  let ia = i, ib = i, sa = sgr, sb = sgr;
+  const endA = na - q, endB = nb - q;
+  let o = "", run = "", pend = "", gap = -1, cur = null;
+  const put = (s2, c) => { let t = ""; if (s2 !== cur) { cur = s2; t = s2 ? `${ESC}[0;${s2}m` : `${ESC}[0m`; } return t + String.fromCharCode(c); };
+  for (;;) {
+    // the rest is the same text in the same colour: done
+    if (ia >= endA && ib >= endB && na - ia === nb - ib && sa === sb) break;
+    let ca = -1, cb = -1;
+    while (ia < na) { const c = a.charCodeAt(ia); if (c !== 27) { if (!oneCol(c)) return null; ca = c; ia++; break; } const e = esc(a, ia); if (!e) return null; sa = addSgr(sa, e[1]); ia = e[0]; }
+    while (ib < nb) { const c = b.charCodeAt(ib); if (c !== 27) { if (!oneCol(c)) return null; cb = c; ib++; break; } const e = esc(b, ib); if (!e) return null; sb = addSgr(sb, e[1]); ib = e[0]; }
+    if ((ca < 0) !== (cb < 0)) return null; // not the same width
+    if (ca < 0) break;
+    if (ca !== cb || sa !== sb) {
+      // (the colour state runs on through the unchanged cells held in `pend`: they're written if the run goes on)
+      if (gap < 0) { cur = null; run = `${ESC}[${y + 1};${x + 1}H`; } else run += pend;
+      run += put(sb, cb); pend = ""; gap = 0;
+    } else if (gap >= 0) {
+      if (gap < GAP) { pend += put(sb, cb); gap++; } else { o += run + `${ESC}[0m`; run = ""; pend = ""; gap = -1; }
+    }
+    x++;
+  }
+  if (gap >= 0) o += run + `${ESC}[0m`;
+  return o;
+}
+
 // Key hints [[key, text], ...] that fit in n columns as whole hints (` k  text  ` each): the ones that don't
 // fit are left out instead of being cut mid-word
 export function fitHints(hints, n) {
@@ -299,15 +366,27 @@ export async function runTui() {
     }
     return outL;
   };
-  // the session's screen, with its colors, straight from tmux (refreshed while it's selected)
+  // A session's screen, with its colors, from tmux, without blocking a frame: the capture runs in the background
+  // and its result lands in the next frame. done(text | null) once it's back; one capture per key at a time.
+  const capturing = new Set();
+  function capture(key, id, done) {
+    if (capturing.has(key)) return;
+    capturing.add(key);
+    let text = "", timer = null;
+    const p = spawn("tmux", ["-L", SOCKET, "capture-pane", "-p", "-e", "-t", `=axa-${id}:`], { env: tmuxEnv(), stdio: ["ignore", "pipe", "ignore"] });
+    const end = (ok) => { if (!capturing.delete(key)) return; clearTimeout(timer); try { done(ok ? text : null); } catch {} schedule(); };
+    p.stdout.setEncoding("utf8");
+    p.stdout.on("data", (d) => { text += d; });
+    p.on("close", (code) => end(code === 0));
+    p.on("error", () => end(false));
+    timer = setTimeout(() => { try { p.kill(); } catch {} end(false); }, 2000);
+  }
+  // the session's screen (refreshed while it's selected)
   const shots = new Map(); // id -> { at, lines }
   function screenOf(id) {
     const c = shots.get(id);
-    if (c && Date.now() - c.at < 400) return c.lines;
-    const r = spawnSync("tmux", ["-L", SOCKET, "capture-pane", "-p", "-e", "-t", `=axa-${id}:`], { encoding: "utf8", env: tmuxEnv(), timeout: 2000 });
-    const lines = r.status === 0 ? r.stdout.replace(/\n+$/, "").split("\n") : c?.lines || [];
-    shots.set(id, { at: Date.now(), lines });
-    return lines;
+    if (!c || Date.now() - c.at >= 400) capture(`screen:${id}`, id, (txt) => shots.set(id, { at: Date.now(), lines: txt != null ? txt.replace(/\n+$/, "").split("\n") : shots.get(id)?.lines || [] }));
+    return c?.lines || [];
   }
   // The commander's status, read off the bottom of its screen the way Claude Code draws it:
   //   ✽ Whirring… (5s · ↓ 343 tokens)      <- activity, above the input box
@@ -320,9 +399,11 @@ export async function runTui() {
     const c = commander();
     if (!c) return { mode: "", activity: "", lines: [] };
     if (statusCache.id === c.id && Date.now() - statusCache.at < 1000) return statusCache.st;
-    const r = spawnSync("tmux", ["-L", SOCKET, "capture-pane", "-p", "-e", "-t", `=axa-${c.id}:`], { encoding: "utf8", env: tmuxEnv(), timeout: 2000 });
-    if (r.status !== 0) return statusCache.st;
-    const raw = r.stdout.replace(/\n+$/, "").split("\n").slice(-40), txt = raw.map(plain);
+    capture(`status:${c.id}`, c.id, (txt) => { statusCache = txt != null ? { at: Date.now(), id: c.id, st: parseStatus(txt) } : { ...statusCache, at: Date.now() }; });
+    return statusCache.id === c.id ? statusCache.st : { mode: "", activity: "", lines: [] };
+  }
+  function parseStatus(text) {
+    const raw = text.replace(/\n+$/, "").split("\n").slice(-40), txt = raw.map(plain);
     const rules = txt.map((t, i) => (/^\s*─{12,}\s*$/.test(t) ? i : -1)).filter((i) => i >= 0);
     const st = { mode: "", activity: "", lines: [] };
     if (rules.length >= 2) {
@@ -333,7 +414,6 @@ export async function runTui() {
     const foot = st.lines.map(plain).join("\n");
     const m = /⏵⏵\s*(accept edits|auto mode|bypass permissions)\s+on/i.exec(foot) || /⏸\s*(plan mode)\s+on/i.exec(foot);
     st.mode = m ? m[1].toLowerCase().replace("bypass permissions", "bypass perms") : rules.length >= 2 ? "default mode" : "";
-    statusCache = { at: Date.now(), id: c.id, st };
     return st;
   }
   const chatCache = new Map(); // id -> { updated, msgs, loading }
@@ -843,7 +923,7 @@ export async function runTui() {
     W = out.columns || 120; H = out.rows || 36;
     const rows = frame();
     let o = `${ESC}[?25l`;
-    o += rowsOut(rows, prevRows);
+    o += rowsOut(rows, prevRows, true);
     prevRows = rows;
     // the cursor: in a text box, or where the live session has it
     if (overlay?.cursorAt) o += `${ESC}[${overlay.cursorAt.y + 1};${overlay.cursorAt.x + 1}H${ESC}[?25h`;
