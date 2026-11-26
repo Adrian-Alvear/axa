@@ -168,6 +168,7 @@ function summary(t) {
     choices: waiting ? choicesOf(t) : undefined,
     chat: m.claudeSession || m.resume || null,
     helpers: tr?.helpers || [],
+    gate: tr?.gate, // the verify or review gate: { kind, at } while it runs, then { result: "pass" | "back", end }
     worktree: m.worktree,
     recovered: !!t.recovered,
     review: t.mode === "claude" ? reviewOf(t.id) : null, // the independent reviewer's latest verdict

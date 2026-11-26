@@ -93,6 +93,7 @@ function gateDone(p, s) {
   if (!why.review) { p.gate = "skip"; return null; }
   p.gate = "reviewing"; reviewing.add(s.id);
   setReview(s.id, { verdict: "reviewing", at: Date.now(), run: run.id });
+  log({ event: "ReviewStart", terminal: s.id, role: "console" }); // the map shows the gate while it runs
   const fix = String(run.prompt || "").startsWith(BLOCK_PREFIX) && rounds.has(s.id);
   const goal = fix ? rounds.get(s.id).goal : run.instruction || run.prompt;
   // the whole instruction's work: from where its first turn started (a fix round continues it)

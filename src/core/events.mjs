@@ -170,10 +170,15 @@ function track(e, live = false) {
       // AXA's verify gate sent it back to check its work (the two hooks log in either order)
       if (s.gateAt && Math.abs(e.ts - s.gateAt) < 10_000) { Object.assign(s, { gateAt: null, status: "working", doing: "verify gate: checking its work before reporting" }); break; }
       Object.assign(s, { stopAt: e.ts, status: "done", doing: undefined, tool: undefined, skill: undefined, asking: null });
+      if (s.gate?.kind === "verify" && !s.gate.result) s.gate = { kind: "verify", at: s.gate.at, result: "pass", end: e.ts };
       s.inflight.clear();
       if (e.message) s.report = e.message;
       break;
+    // the review gate (supervisor.mjs): started, then its verdict (block sends the work back)
+    case "ReviewStart": s.gate = { kind: "review", at: e.ts }; break;
+    case "Review": if (s.gate?.kind === "review" && !s.gate.result) s.gate = { kind: "review", at: s.gate.at, result: e.verdict === "block" ? "back" : "pass", end: e.ts }; break;
     case "VerifyGate":
+      s.gate = { kind: "verify", at: e.ts }; // it sent the work back to check itself; its next Stop passes it
       if (s.stopAt && e.ts - s.stopAt < 10_000) s.stopAt = null; else s.gateAt = e.ts;
       Object.assign(s, { status: "working", doing: "verify gate: checking its work before reporting" });
       break;
@@ -204,17 +209,23 @@ export const onRunStart = (fn) => (onStart = fn);
 const helpers = new Map(), spawnQueue = new Map(); // terminal -> [helper] / [pending Agent calls]
 function trackHelpers(e) {
   const t = e.terminal, at = e.ts || Date.now();
-  if (e.event === "PreToolUse" && !e.agent_id && (e.tool === "Agent" || e.tool === "Task")) {
-    spawnQueue.set(t, [...(spawnQueue.get(t) || []), { desc: e.summary, type: e.subagent_type }].slice(-10));
-  } else if (e.event === "PreToolUse" && e.agent_id) {
+  // a spawn (by the session, or by one of its agents: the new one is that agent's sub-agent, `parent`)
+  if (e.event === "PreToolUse" && (e.tool === "Agent" || e.tool === "Task")) {
+    spawnQueue.set(t, [...(spawnQueue.get(t) || []), { desc: e.summary, type: e.subagent_type, parent: e.agent_id, use: e.tool_use_id }].slice(-10));
+  }
+  if (e.event === "PreToolUse" && e.agent_id) {
     const h = (helpers.get(t) || []).find((x) => x.id === e.agent_id);
     if (h) { h.calls++; h.doing = doingText(e); h.at = at; h.recent = [...(h.recent || []), { at, text: clip(h.doing, 160) }].slice(-15); }
   } else if (e.event === "SubagentStart") {
     const sp = (spawnQueue.get(t) || []).shift();
-    helpers.set(t, [...(helpers.get(t) || []), { id: e.agent_id, type: String(e.agent_type || sp?.type || "helper"), desc: clip(sp?.desc || "", 120), status: "running", start: at, at, calls: 0 }].slice(-12));
+    helpers.set(t, [...(helpers.get(t) || []), { id: e.agent_id, type: String(e.agent_type || sp?.type || "helper"), desc: clip(sp?.desc || "", 120), status: "running", start: at, at, calls: 0, parent: sp?.parent, use: sp?.use }].slice(-12));
   } else if (e.event === "SubagentStop") {
     const h = (helpers.get(t) || []).find((x) => x.id === e.agent_id);
-    if (h) Object.assign(h, { status: "done", end: at, at, doing: undefined, report: clip(e.message, 400) });
+    if (h) Object.assign(h, { status: h.status === "failed" ? "failed" : "done", end: at, at, doing: undefined, report: clip(e.message, 400) });
+  } else if (e.event === "PostToolUseFailure" && (e.tool === "Agent" || e.tool === "Task") && e.tool_use_id) {
+    // the Agent call that started it failed: that agent failed (the map sends a red ✕ back)
+    const h = (helpers.get(t) || []).find((x) => x.use === e.tool_use_id);
+    if (h) Object.assign(h, { status: "failed", end: h.end || at, at, doing: undefined, report: h.report || clip(e.error, 400) });
   } else if (e.event === "UserPromptSubmit") {
     // a new instruction: forget helpers that finished long ago
     helpers.set(t, (helpers.get(t) || []).filter((h) => h.status === "running" || at - h.at < 30 * 60_000));
