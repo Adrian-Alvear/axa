@@ -17,7 +17,7 @@
 // Pure parts (ordering, bucketing, layout, time text) are exported for the tests.
 import { I, clean, cut, line, look, mix, width } from "./draw.mjs";
 import { graphemes } from "./width.mjs";
-import { ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, agentsOf, arcCells, branchBudget, branchView, breath, doingSince, doneFade, dotRow, fanSize, flicker, flickerNext, gateText, gateView, heartbeat, lastReport, linkCells, mergeCells, observeSessions, packetAt, pending, reportLine, shimmer, slideOrder, sliding, spinFrames, travelRow, treeOrder, typeIn, wave } from "./alive.mjs";
+import { AMBIENT_MS, ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, arcCells, branchBudget, branchView, breath, doingSince, doneFade, dotRow, fanSize, flicker, flickerNext, gateText, gateView, heartbeat, linkCells, mergeCells, observeSessions, packetAt, pending, reportLine, shimmer, slideOrder, sliding, spinFrames, travelRow, treeOrder, typeIn, wave } from "./alive.mjs";
 
 export const LANE_IDLE_MS = 20 * 60_000; // a finished session leaves the lanes after this long idle
 export const LINK_SHOW_MS = 10 * 60_000; // a link that fired stays drawn (dim) this long
@@ -152,6 +152,10 @@ function shimmerSegs(text, now, phase) {
 // an agent's branch with reduced or no motion: there or not (a finished one shows its ✓ while it flashes)
 const stillView = (b, now, full, color) => (b.ended ? (color && now - b.ended < FLASH_MS ? { run: full, chars: Infinity, mark: b.failed ? "fail" : "done", flash: 1 - (now - b.ended) / FLASH_MS } : { gone: true }) : { run: full, chars: Infinity, mark: "spin", flash: 0 });
 
+// a lane's fan-out size, worked out once per poll (the helpers list is a new array each poll)
+const fans = new WeakMap();
+const fanOf = (hs) => { if (!hs) return 0; let n = fans.get(hs); if (n == null) fans.set(hs, (n = fanSize(hs))); return n; };
+
 // ctx: { sessions, selId, act (with lanes: { id: [event times] }), motion, question, mapHits, alive (alive.mjs: what
 // the hub has seen; without it nothing moves), glyphs ("safe" | "ascii") } -> rows exactly `cols` wide; fills
 // ctx.mapHits (one per lane row, one per agent branch), ctx.next (ms until the next frame differs, null = still)
@@ -163,7 +167,11 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
   const out = [], hits = ctx.mapHits || (ctx.mapHits = []);
   let next = Infinity;
   const wake = (ms = FRAME_MS) => { next = Math.min(next, Math.max(FRAME_MS, ms)); };
-  const done = () => { ctx.next = next === Infinity ? null : next; ctx.anim = next <= FRAME_MS; };
+  // ambient motion (breathing, shimmer, pulses) moves on one shared grid of AMBIENT_MS ticks: between ticks only the
+  // rows with something travelling change, so the hub rewrites far fewer rows
+  const ta = Math.floor(now / AMBIENT_MS) * AMBIENT_MS;
+  const calm = () => wake(ta + AMBIENT_MS - now);
+  const done = () => { ctx.next = next === Infinity ? null : next; ctx.anim = next <= AMBIENT_MS; };
   const blank = () => " ".repeat(cols);
   if (A) observeSessions(A, ctx.sessions, now);
   if (!ordered.length) {
@@ -179,12 +187,19 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     const order = slideOrder(A, ordered.map((s) => s.id), now), byId = new Map(ordered.map((s) => [s.id, s]));
     if (full) { lanes = order.map((id) => byId.get(id)); if (sliding(A, now)) wake(); }
   }
+  // the agents by lane, and each lane's latest report-back, in one pass (not one per lane)
+  const bySid = new Map(), reports = new Map();
+  if (A) for (const b of A.agents.values()) {
+    if (!bySid.has(b.sid)) bySid.set(b.sid, []);
+    bySid.get(b.sid).push(b);
+    if (b.ended && now - b.ended < REPORT_MS && !(reports.get(b.sid)?.ended > b.ended)) reports.set(b.sid, b);
+  }
   // what each lane says, then the widths that fit it
   const info = lanes.map((s) => {
     const agents = runningAgents(s);
-    const branches = A ? agentsOf(A, s.id) : agents.map((h) => ({ sid: s.id, h, born: 0, ended: 0 }));
+    const branches = A ? bySid.get(s.id) || [] : agents.map((h) => ({ sid: s.id, h, born: 0, ended: 0 }));
     // agents started together: "⇉ 5 in parallel" while they run
-    const fan = fanSize(s.helpers);
+    const fan = fanOf(s.helpers);
     return { s, word: laneWord(s), doing: laneDoing(s, ctx.question), time: laneTime(s, now), agents, branches, agentText: fan >= 2 ? `${G.fan} ${fan} in parallel` : agents.length ? `+${agents.length} agent${agents.length > 1 ? "s" : ""}` : "" };
   });
   const L = laneLayout(cols, {
@@ -230,10 +245,10 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     let glyph = g, gRole = role;
     // working: a breathing glyph (Claude Code's); needs you: a slow amber pulse; stuck: a short flicker now and
     // then; done: a flash that fades to dim; failed: solid red
-    const breathe = () => { if (full) wake(); return full ? breath(now + phaseOf(s.id), frames) : G.still; };
+    const breathe = () => { if (full) calm(); return full ? breath(ta + phaseOf(s.id), frames, AMBIENT_MS) : G.still; };
     if (busy) glyph = breathe();
     if (cmd) { glyph = I.axa; gRole = "title"; if (s.status === "working") { glyph = breathe(); gRole = "work"; } else if (s.status === "waiting") gRole = "wait"; }
-    if (NEEDS.includes(s.status)) { gRole = color ? mix("wait", "waitHi", wave(now + phaseOf(s.id))) : "wait"; if (color) wake(); }
+    if (NEEDS.includes(s.status)) { gRole = color ? mix("wait", "waitHi", wave(ta + phaseOf(s.id))) : "wait"; if (color) calm(); }
     if (s.status === "stuck" && color) { if (flicker(now)) gRole = "dim"; wake(flickerNext(now)); }
     if (s.status === "done" && !cmd) {
       const st = A?.status.get(s.id), dt = st?.since ? now - st.since : Infinity;
@@ -260,23 +275,23 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     segs.push(...mergeCells(cells), head, [fit(x.word, L.statusW), wordRole]);
     const hint = sel && s.status === "waiting" && s.choices;
     // a gate on it (◫ while it runs; a green or amber flash as it ends), or an agent's report coming back
-    const gv = gateView(s.gate, color ? A?.gateFlash.get(s.id) : null, now);
-    const rep = !hint && !gv && color && A ? lastReport(A, s.id, now) : null;
-    if (gv && gv.state === "running") { if (color) wake(); } else if (gv) wake();
+    const gv = NEEDS.includes(s.status) ? null : gateView(s.gate, color ? A?.gateFlash.get(s.id) : null, now); // (what it asks you comes first)
+    const rep = !hint && !gv && color && A ? reports.get(s.id) || null : null;
+    if (gv && gv.state === "running") { if (color) calm(); } else if (gv) wake();
     if (rep) wake(full ? FRAME_MS : rep.ended + REPORT_MS - now);
     if (L.doing) {
       const dRole = NEEDS.includes(s.status) ? "waitSoft" : TROUBLE.includes(s.status) ? "stuck" : BUSY.includes(s.status) ? "text" : "dim";
       const since = A ? doingSince(A, s.id, x.doing, now) : 0;
       if (hint && L.doingW >= width(HINT) + 8) { const d = cut(x.doing, L.doingW - width(HINT) - 2); segs.push([" ", ""], [d, dRole], ["  ", ""], [fit(HINT, L.doingW - width(d) - 2), "key"]); }
       else if (gv) {
-        const gr = gv.state === "pass" ? mix("hi", "done", gv.t) : gv.state === "back" ? mix("waitHi", "wait", gv.t) : color ? mix("accent", "hi", wave(now + phaseOf(s.id), 1400)) : "accent";
+        const gr = gv.state === "pass" ? mix("hi", "done", gv.t) : gv.state === "back" ? mix("waitHi", "wait", gv.t) : color ? mix("accent", "hi", wave(ta + phaseOf(s.id), 1400)) : "accent";
         segs.push([" ", ""], [fit(gateText(gv, x.doing, set), L.doingW), gr]);
       } else if (rep) segs.push([" ", ""], [fit(reportLine(rep.h, rep.failed, set), L.doingW), rep.failed ? "stuck" : "done"]);
       else if (busy && full && x.doing) {
         // working: the text types in when it changes, and the shimmer slides over it
         const typed = typeIn(x.doing, since, now), t = cut(typed, L.doingW);
-        segs.push([" ", ""], ...shimmerSegs(t, now, phaseOf(s.id)), [" ".repeat(Math.max(0, L.doingW - width(t))), ""]);
-        wake();
+        segs.push([" ", ""], ...shimmerSegs(t, ta, phaseOf(s.id)), [" ".repeat(Math.max(0, L.doingW - width(t))), ""]);
+        if (typed !== x.doing) wake(); else calm();
       } else segs.push([" ", ""], [fit(x.doing, L.doingW), dRole]);
     }
     if (L.agentsW) segs.push([" ", ""], [fit(x.agentText, L.agentsW), "violet"]);
@@ -301,10 +316,10 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       }
       const indent = [];
       for (let d = 0; d < depth; d++) indent.push([d === 0 && rest.some(([, , dd]) => dd === 0) ? G.vbar : " ", "frame"], [" ", ""]);
-      const mark = v.mark === "spin" ? [full ? breath(now + phaseOf(h.id), frames) : G.still, "violet"]
+      const mark = v.mark === "spin" ? [full ? breath(ta + phaseOf(h.id), frames, AMBIENT_MS) : G.still, "violet"]
         : v.mark === "done" ? [G.done, color ? mix("hi", "done", 1 - v.flash) : "done"]
           : v.mark === "fail" ? [G.fail, color ? mix("hi", "stuck", 1 - v.flash) : "stuck"] : [" ", ""];
-      if (v.mark === "spin" ? full : v.mark || v.run < B || v.chars !== Infinity) wake();
+      if (v.mark === "spin" && v.chars === Infinity && v.back == null) { if (full) calm(); } else if (v.mark === "spin" ? full : v.mark || v.run < Bd || v.chars !== Infinity) wake();
       // the label types in after the branch has grown
       const type = cut(String(h.type || "agent").split(":").pop(), 18), step = h.doing ? `  ${clean(h.doing)}` : "";
       const tg = graphemes(type), sg = graphemes(step), n = v.chars === Infinity ? Infinity : v.chars;
@@ -324,7 +339,8 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
     if (k.failed || (k.fired && now - k.fired > LINK_SHOW_MS)) continue;
     const a = laneAt({ id: k.from }), b = laneAt({ id: k.to });
     if (a < 0 || b < 0) continue;
-    for (const [y, ch] of linkCells(a, b, set)) if (R[y].segs[0][0] === " ") R[y].segs[0] = [ch, "frame"];
+    // (links that overlap share the column: an end shows over another link's dotted line)
+    for (const [y, ch] of linkCells(a, b, set)) if (R[y].segs[0][0] === " " || (R[y].segs[0][0] === G.link && ch !== G.link)) R[y].segs[0] = [ch, "frame"];
   }
   if (A && full) {
     // dots in the gutter: the commander's sends (down to the session), a session's done / needs-you (up to the

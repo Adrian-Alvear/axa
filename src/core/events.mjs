@@ -135,7 +135,11 @@ function track(e, live = false) {
       s.inflight.clear();
       break;
     }
-    case "UserPromptSubmit": Object.assign(s, { status: "working", doing: "reading the instruction", tool: undefined, error: undefined, asking: null, stopAt: null, gateAt: null, limit_resets: undefined, promptAt: e.ts }); s.inflight.clear(); break;
+    case "UserPromptSubmit":
+      Object.assign(s, { status: "working", doing: "reading the instruction", tool: undefined, error: undefined, asking: null, stopAt: null, gateAt: null, limit_resets: undefined, promptAt: e.ts });
+      if (s.gate && !s.gate.result) s.gate = undefined; // a new instruction: a gate still open is over (the map stops showing it)
+      s.inflight.clear();
+      break;
     case "PreToolUse":
       if (e.agent_id) break; // a helper's step: tracked under its helper
       // a question for you (AskUserQuestion): the session waits for your answer

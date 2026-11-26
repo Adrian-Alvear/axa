@@ -19,6 +19,9 @@
 import { graphemes } from "./width.mjs";
 
 export const FRAME_MS = 83; // one animation clock, ~12 fps, only while something moves
+// ambient motion only (breathing glyphs, the shimmer, pulses) steps on a shared 10 fps grid: between its ticks only
+// rows with something travelling change (packets, dots, arcs, growing branches: FRAME_MS), so fewer rows are rewritten
+export const AMBIENT_MS = 100;
 export const PACKET_MS = 600, PACKET_CAP = 3;
 export const GROW_MS = 350, TYPE_CPS = 45, FLASH_MS = 400, FOLD_MS = 900;
 export const SLIDE_MS = 450, FADE_MS = 700, PULSE_MS = 600, DONE_MS = 2200, SEND_MS = 700;

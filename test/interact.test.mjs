@@ -2,7 +2,7 @@
 // session <-> commander packets in the gutter, link connectors and hand-offs, gates; reduced and off modes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ARC_MS, END_MS, FRAME_MS, GATE_FLASH_MS, HOP_MS, REPORT_MS, RETURN_MS, SEND_MS, STAGGER_MS, arcCells, backAt, branchView, createAlive, fanSize, feedEvents, gateText, gateView, isMessage, lastReport, linkCells, messageTarget, observeSessions, reportLine, staggerBorn, travelRow, treeOrder } from "../src/tui/alive.mjs";
+import { AMBIENT_MS, ARC_MS, END_MS, FRAME_MS, GATE_FLASH_MS, HOP_MS, REPORT_MS, RETURN_MS, SEND_MS, STAGGER_MS, arcCells, backAt, branchView, createAlive, fanSize, feedEvents, gateText, gateView, isMessage, lastReport, linkCells, messageTarget, observeSessions, reportLine, staggerBorn, travelRow, treeOrder } from "../src/tui/alive.mjs";
 import { laneRows } from "../src/tui/lanes.mjs";
 import { graphemes } from "../src/tui/width.mjs";
 
@@ -125,6 +125,9 @@ test("links: a dim dotted connector between the two lanes in the gutter; a hand-
   assert.ok(hi - lo >= 2, "a lane between them");
   assert.equal(g[lo], "╭"); assert.equal(g[hi], "╰");
   for (let y = lo + 1; y < hi; y++) assert.equal(g[y], "┊");
+  // two links that overlap: both ends of each show
+  const two = draw(A, ss, T0, { links: [...links, { id: "l2", from: "docs", to: "cmd", created: 1 }] }).map((r) => col(r, 0));
+  assert.equal(two.filter((c) => c === "╭").length + two.filter((c) => c === "╰").length, 4, two.join(""));
   assert.ok(draw(A, ss, T0, { links: [{ ...links[0], failed: "closed" }] }).every((r) => !/[╭╰┊]/.test(col(r, 0))), "a failed link isn't drawn");
   assert.ok(draw(A, ss, T0, { links: [{ ...links[0], fired: T0 - 11 * 60_000 }] }).every((r) => !/[╭╰]/.test(col(r, 0))), "nor one that fired long ago");
   // it fires: a packet from api's lane to web's
@@ -158,6 +161,7 @@ test("gates: ◫ while the verify or review gate runs; a green flash passes, amb
   const r1 = { ...s0, gate: { kind: "review", at: T0 + 9000 } };
   observeSessions(A, [cmd(), r1], T0 + 9000);
   assert.match(draw(A, [cmd(), r1], T0 + 9100)[1], /◫ review gate · Done\./);
+  assert.doesNotMatch(draw(A, [cmd(), { ...r1, status: "waiting", doing: "Bash: npm publish" }], T0 + 9200)[1], /◫/, "needs you: its question comes first");
   observeSessions(A, [cmd(), { ...r1, gate: { ...r1.gate, result: "back", end: 1 } }], T0 + 20_000);
   assert.equal(A.gateFlash.get("api").result, "back");
 });
@@ -180,4 +184,19 @@ test("reduced keeps colour only (no packets, arcs or dots); off keeps everything
     const still = laneRows({ ...ctx, mapHits: [] }, 120, 12, T0 + ARC_MS / 3 + 500).map(plain);
     if (motion === "off") { assert.deepEqual(still, rows, "off: two frames apart, the same"); assert.equal(ctx.anim, false); }
   }
+});
+
+test("the clock: ambient motion only (breathing, shimmer, pulses) ticks slower; anything travelling at full rate", () => {
+  const ss = [cmd(), S("a", "working", { doing: "npm test" })];
+  const A = setup(ss);
+  const ctx = { sessions: ss, motion: "full", question: () => "", mapHits: [], alive: A, act: { lanes: {} } };
+  const t1 = Math.ceil((T0 + 5000) / AMBIENT_MS) * AMBIENT_MS + 1; // just after an ambient tick
+  const r1 = laneRows(ctx, 120, 8, t1);
+  assert.ok(ctx.next >= AMBIENT_MS - 1 && ctx.anim, `the next ambient tick: ${ctx.next}`);
+  assert.deepEqual(laneRows({ ...ctx, mapHits: [] }, 120, 8, t1 + AMBIENT_MS - 5), r1, "between ticks the rows don't change");
+  assert.notDeepEqual(laneRows({ ...ctx, mapHits: [] }, 120, 8, t1 + 3 * AMBIENT_MS), r1, "a few ticks on, they breathe");
+  feedEvents(A, [{ ts: T0 + 5000, terminal: "a", event: "PreToolUse", tool: "Read" }], T0 + 5000);
+  const c2 = { ...ctx, mapHits: [] };
+  laneRows(c2, 120, 8, T0 + 5010);
+  assert.equal(c2.next, FRAME_MS, "a packet flying: full rate");
 });

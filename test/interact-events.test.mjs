@@ -50,4 +50,11 @@ test("gates: the verify gate runs until the next Stop; the review gate until its
   trackEvent({ terminal: t, event: "ReviewStart", role: "console", ts: 70_000 });
   trackEvent({ terminal: t, event: "Review", role: "console", verdict: "warn", ts: 80_000 });
   assert.equal(statusOf(t).gate.result, "pass", "approve and warn pass");
+  trackEvent({ terminal: t, event: "ReviewStart", role: "console", ts: 90_000 });
+  trackEvent({ terminal: t, event: "UserPromptSubmit", prompt: "something else", ts: 95_000 });
+  assert.equal(statusOf(t).gate, undefined, "a new instruction ends a gate still open");
+  trackEvent({ terminal: t, event: "Stop", message: "ok", ts: 99_000 });
+  trackEvent({ terminal: t, event: "ReviewStart", role: "console", ts: 100_000 }); trackEvent({ terminal: t, event: "Review", role: "console", verdict: "approve", ts: 101_000 });
+  trackEvent({ terminal: t, event: "UserPromptSubmit", prompt: "next", ts: 102_000 });
+  assert.equal(statusOf(t).gate.result, "pass", "a finished one stays (the hub flashes it once)");
 });
