@@ -1,5 +1,6 @@
 // The event log (~/.axa/events.jsonl, written by AXA's hooks in every session it starts) and what the
 // daemon learns from it: each session's status, its helper agents, and its runs (one per instruction).
+import { stepText } from "./steptext.mjs";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { files, home } from "../paths.mjs";
 import { clip } from "./text.mjs";
@@ -104,6 +105,9 @@ function doingText(e) {
   const m = /^mcp__(?:plugin_)?(.+?)__(.+)$/.exec(e.tool || "");
   const tool = m ? `${m[2].replace(/_/g, " ")} (${m[1].replace(/_/g, " ")})` : e.tool;
   const summary = e.summary && !/^\{\s*\}$/.test(e.summary) && !m ? e.summary : "";
+  // input logged as JSON (SendMessage, unknown tools): as words, an agent named by its type, never its id
+  const words = summary && !e.skill ? stepText(e.tool, summary, (id) => String((helpers.get(e.terminal) || []).find((h) => h.id === id)?.type || "").split(":").pop()) : null;
+  if (words) return words;
   return [e.skill ? `skill ${e.skill}` : tool, summary].filter(Boolean).join(" · ");
 }
 

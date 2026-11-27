@@ -16,6 +16,7 @@
 // only colour changes, "off" keeps everything still.
 // Pure parts (ordering, bucketing, layout, time text) are exported for the tests.
 import { I, clean, cut, line, look, mix, width } from "./draw.mjs";
+import { readableStep } from "../core/steptext.mjs";
 import { graphemes } from "./width.mjs";
 import { AMBIENT_MS, ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, branchBudget, branchView, breath, doingSince, doneFade, fanSize, flicker, flickerNext, flowBand, gateText, gateView, heartbeat, linkSpan, mergeCells, observeLinks, observeSessions, pathTrail, pathView, pending, reportLine, shimmer, slideOrder, sliding, spinFrames, trailCells, treeOrder, typeIn, wave } from "./alive.mjs";
 
@@ -108,13 +109,15 @@ export function asked(c, question = (x) => x?.question || "") {
   return what ? `${what.replace(/[?.:]+$/, "")}?` : q;
 }
 // What it's doing now: its current step, the question it waits on, what went wrong, what it reported
+// a session's agents by id -> their short names (a step that names one by id reads as its name)
+const agentNamer = (s) => (id) => String((s.helpers || []).find((h) => h.id === id)?.type || "").split(":").pop();
 export function laneDoing(s, question = (c) => c?.question || "") {
   if (s.status === "waiting") return clean(s.choices ? asked(s.choices, question) : s.doing) || "waiting on you";
   if (s.status === "needs_trust") return "trust this folder? (or axa trust <project>)";
   if (s.status === "failed") return firstLine(s.error) || "the turn failed";
   if (s.status === "limited") return firstLine(s.error) || "usage limit";
   if (s.status === "exited") return s.mode === "shell" ? "shell ended" : "Claude has exited";
-  if (BUSY.includes(s.status) || s.status === "stuck") return clean(s.doing) || (s.status === "starting" ? "" : "thinking…");
+  if (BUSY.includes(s.status) || s.status === "stuck") return readableStep(clean(s.doing), agentNamer(s)) || (s.status === "starting" ? "" : "thinking…");
   return s.mode === "axa" ? "" : firstLine(s.last_report);
 }
 export const runningAgents = (s) => (s.helpers || []).filter((h) => h.status === "running");
@@ -333,7 +336,7 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
           : v.mark === "fail" ? [G.fail, color ? mix("hi", "stuck", 1 - v.flash) : "stuck"] : [" ", ""];
       if (v.mark === "spin" && v.chars === Infinity && v.back == null) { if (full) calm(); } else if (v.mark === "spin" ? full : v.mark || v.run < Bd || v.chars !== Infinity) wake();
       // the label types in after the branch has grown
-      const type = cut(String(h.type || "agent").split(":").pop(), 18), step = h.doing ? `  ${clean(h.doing)}` : "";
+      const type = cut(String(h.type || "agent").split(":").pop(), 18), step = h.doing ? `  ${readableStep(clean(h.doing), agentNamer(s))}` : "";
       let typeShown = type, stepShown = step;
       if (v.chars !== Infinity) { // (typing in: split into graphemes only then)
         const tg = graphemes(type), sg = graphemes(step), n = v.chars;
