@@ -2,7 +2,7 @@
 // session <-> commander packets in the gutter, link connectors and hand-offs, gates; reduced and off modes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AMBIENT_MS, ARC_MS, END_MS, FRAME_MS, GATE_FLASH_MS, HOP_MS, REPORT_MS, RETURN_MS, SEND_MS, STAGGER_MS, arcCells, backAt, branchView, createAlive, fanSize, feedEvents, gateText, gateView, isMessage, lastReport, linkCells, messageTarget, observeSessions, reportLine, staggerBorn, travelRow, treeOrder } from "../src/tui/alive.mjs";
+import { AMBIENT_MS, ARC_MS, END_MS, FRAME_MS, TRACE_MS, GATE_FLASH_MS, HOP_MS, REPORT_MS, RETURN_MS, SEND_MS, STAGGER_MS, arcCells, backAt, branchView, createAlive, fanSize, feedEvents, gateText, gateView, isMessage, lastReport, linkCells, messageTarget, observeSessions, reportLine, staggerBorn, travelRow, treeOrder } from "../src/tui/alive.mjs";
 import { laneRows } from "../src/tui/lanes.mjs";
 import { graphemes } from "../src/tui/width.mjs";
 
@@ -40,9 +40,9 @@ test("fan-out: agents started together burst out a couple of frames apart; the l
   const rows = draw(A, [cmd(), five], T0 + 1000);
   assert.match(rows[1], /⇉ 5 in parallel/);
   // half a frame in, only the first branch has started growing
-  const early = draw(A, [cmd(), five], T0 + STAGGER_MS - 1);
+  const early = draw(A, [cmd(), five], T0 + STAGGER_MS * 1.5);
   const runs = early.slice(2, 7).map((r) => (r.match(/─/g) || []).length);
-  assert.ok(runs[0] > 0 && runs.slice(1).every((n) => n === 0), `staggered: ${runs}`);
+  assert.ok(runs[0] > runs[1] && runs.at(-1) === 0, `staggered: ${runs}`);
 });
 
 test("report-back: ✓ runs up the branch to its lane, the lane reads ← name: done, then the branch folds; a failure sends ✗", () => {
@@ -82,11 +82,15 @@ test("agent to agent: an arc between the two rows with a packet along it; sub-ag
   const a = S("browser", "working", { helpers: [H("s1", "x:security"), H("e1", "Explore", { parent: "s1" }), H("d1", "x:design")] });
   const A = setup([cmd(), a], { events: [{ ts: T0, terminal: "browser", event: "PreToolUse", tool: "SendMessage", agent_id: "s1", summary: '{"to":"design","message":"the login form"}' }] });
   const rows = draw(A, [cmd(), a], T0 + ARC_MS / 2);
-  assert.match(rows[2], /^ ├[─•]+[╮•] \S security/);
-  assert.match(rows[3], /^ │ └─+[│•] \S Explore/, "the sub-agent: one level deeper, under its parent; the arc passes");
-  assert.match(rows[4], /^ └─+[╯•] \S design/);
-  const ac = graphemes(rows[4]).indexOf("╯") >= 0 ? graphemes(rows[4]).indexOf("╯") : graphemes(rows[2]).indexOf("╮");
-  assert.ok([2, 3, 4].some((y) => col(rows[y], ac) === "•"), "a packet on the arc");
+  assert.match(rows[2], /^ ├[─•·●]+[╮•·●│] \S security/);
+  assert.match(rows[3], /^ │ ╰─+[│•·●] \S Explore/, "the sub-agent: one level deeper, under its parent; the arc passes");
+  assert.match(rows[4], /^ ╰─+[╯•·●] \S design/);
+  const ac = graphemes(rows[2]).indexOf("s", 4) - 4; // (the arc's column: just left of the marks, "─╮ ✻ security")
+  assert.ok([2, 3, 4].some((y) => col(rows[y], ac) === "●"), `a packet on the arc: ${[2, 3, 4].map((y) => col(rows[y], ac)).join("")}`);
+  // it traces itself in from the sender (security) and out the same way
+  const arcAt = (now) => { const r = draw(A, [cmd(), a], now); return [2, 3, 4].map((y) => col(r[y], ac)).join(""); };
+  assert.match(arcAt(T0 + TRACE_MS * 0.5), /^[╮●•·][│●•·]─$/, "half drawn, from security down (its packet setting off)");
+  assert.match(arcAt(T0 + ARC_MS - TRACE_MS * 0.5), /^─[│●•·]╯$/, "going: security's end first");
   assert.equal([2, 3, 4].map((y) => col(rows[y], ac + 2)).join(""), rows.slice(2, 5).map((r) => col(r, ac + 2)).join(""), "marks line up");
   assert.doesNotMatch(draw(A, [cmd(), a], T0 + ARC_MS + 1).join("\n"), /╮|╯/, "brief: gone after");
   // the packet's place over time, top to bottom and back
@@ -94,47 +98,75 @@ test("agent to agent: an arc between the two rows with a packet along it; sub-ag
   assert.equal(travelRow(T0, T0 + 1000, 2, 6, 1000), null);
 });
 
-test("gutter: a session's done or needs-you runs up to AXA; the commander's sends run down", () => {
-  const ss = [cmd(), S("a", "working"), S("b", "working")];
-  const A = setup(ss, { events: [{ ts: T0, terminal: "cmd", event: "PreToolUse", tool: "mcp__plugin_axa_terminals__send_to_session", summary: '{"id":"b","text":"go"}' }] });
-  const done = [cmd(), S("a", "working"), S("b", "done")];
-  observeSessions(A, done, T0);
-  assert.deepEqual(A.ups.map((u) => [u.from, u.kind]), [["b", "done"]]);
-  const gutter = (now) => draw(A, done, now).map((r) => col(r, 0));
-  // both start at once: the send goes down from row 0 while the report comes up from b's row
-  const at = (now) => gutter(now).flatMap((c, y) => (c === "•" ? [y] : []));
-  assert.deepEqual(at(T0), [0, 2].sort(), "the send leaves AXA, the report leaves b");
-  assert.deepEqual(at(T0 + SEND_MS - 1), [2, 0].sort(), "and they arrive at the other end");
-  assert.deepEqual(at(T0 + SEND_MS + 1), []);
-  // needs you: an amber one up
+test("gutter: a send traces a line down from AXA, a packet glides along it, then the line goes from AXA's end; reports run up", () => {
+  const ss = [cmd(), S("a", "working"), S("b", "working"), S("c", "working"), S("d", "working")];
+  const A = setup(ss, { events: [{ ts: T0, terminal: "cmd", event: "PreToolUse", tool: "mcp__plugin_axa_terminals__send_to_session", summary: '{"id":"d","text":"go"}' }] });
+  const g = (now) => draw(A, ss, now).slice(0, 5).map((r) => col(r, 0));
+  const lineAt = (now) => g(now).flatMap((c, y) => (c !== " " ? [y] : []));
+  assert.deepEqual(lineAt(T0 + TRACE_MS * 0.5), [0, 1, 2], "tracing in from AXA's row");
+  const mid = g(T0 + SEND_MS / 2);
+  assert.equal(mid[0], "╭"); assert.equal(mid[4], "╰", "rounded ends");
+  assert.ok(mid.slice(1, 4).includes("●"), `a packet on it: ${mid.join("")}`);
+  // the packet only moves toward the target, on the clock
+  const heads = [0.3, 0.4, 0.5, 0.6, 0.7].map((f) => g(T0 + f * SEND_MS).indexOf("●"));
+  for (let i = 1; i < heads.length; i++) assert.ok(heads[i] >= heads[i - 1], `down: ${heads}`);
+  assert.deepEqual(lineAt(T0 + SEND_MS - TRACE_MS * 0.5), [2, 3, 4], "tracing out: AXA's end goes first");
+  assert.deepEqual(lineAt(T0 + SEND_MS), []);
+  // a session finishing: one up to AXA (and needs-you: amber); never the commander to itself
+  const done = ss.map((s) => (s.id === "d" ? { ...s, status: "done" } : s));
+  observeSessions(A, done, T0 + 5000);
+  assert.deepEqual(A.ups.map((u) => [u.from, u.kind]), [["d", "done"]]);
+  const dRow = draw(A, done, T0 + 5000).findIndex((r) => / d /.test(r));
+  assert.deepEqual(draw(A, done, T0 + 5000 + TRACE_MS * 0.2).map((r) => col(r, 0)).flatMap((c, y) => (c !== " " ? [y] : [])), [dRow], "it starts at d's row");
+  const ups = [0.3, 0.45, 0.6].map((f) => draw(A, done, T0 + 5000 + f * SEND_MS).map((r) => col(r, 0)).indexOf("●"));
+  for (let i = 1; i < ups.length; i++) assert.ok(ups[i] <= ups[i - 1] && ups[i] >= 0, `up: ${ups}`);
   const B = setup(ss);
-  observeSessions(B, [cmd(), S("a", "waiting"), S("b", "working")], T0);
+  observeSessions(B, [cmd(), S("a", "waiting"), ...ss.slice(2)], T0);
+  observeSessions(B, [{ ...cmd(), status: "done" }, S("a", "waiting"), ...ss.slice(2)], T0 + 1);
   assert.deepEqual(B.ups.map((u) => u.kind), ["wait"]);
-  observeSessions(B, [{ ...cmd(), status: "done" }, S("a", "waiting"), S("b", "working")], T0 + 1);
-  assert.equal(B.ups.length, 1, "the commander's own status never reports to itself");
 });
 
-test("links: a dim dotted connector between the two lanes in the gutter; a hand-off runs along it", () => {
+test("links: a dotted line with rounded ends that draws itself in and out; a hand-off glides along it", () => {
   assert.deepEqual([...linkCells(1, 4)], [[1, "╭"], [2, "┊"], [3, "┊"], [4, "╰"]]);
   const ss = [cmd(), S("api", "done"), S("web", "working"), S("docs", "working")];
   const links = [{ id: "l1", from: "api", to: "web", created: T0 - 60_000 }];
   const A = setup(ss);
-  const g = draw(A, ss, T0, { links }).map((r) => col(r, 0));
-  const api = draw(A, ss, T0, { links }).findIndex((r) => /api/.test(r)), web = draw(A, ss, T0, { links }).findIndex((r) => /web/.test(r));
+  const rows = draw(A, ss, T0, { links });
+  const api = rows.findIndex((r) => /api/.test(r)), web = rows.findIndex((r) => /web/.test(r));
   const [lo, hi] = [Math.min(api, web), Math.max(api, web)];
   assert.ok(hi - lo >= 2, "a lane between them");
+  // a new link draws itself in from its source (api), then stays
+  const part = draw(A, ss, T0 + TRACE_MS * 0.4, { links }).map((r) => col(r, 0)).flatMap((c, y) => (c !== " " ? [y] : []));
+  assert.ok(part.length > 0 && part.length < hi - lo + 1 && part.includes(api), `partly drawn, from api: ${part}`);
+  const g = draw(A, ss, T0 + TRACE_MS, { links }).map((r) => col(r, 0));
   assert.equal(g[lo], "╭"); assert.equal(g[hi], "╰");
   for (let y = lo + 1; y < hi; y++) assert.equal(g[y], "┊");
   // two links that overlap: both ends of each show
-  const two = draw(A, ss, T0, { links: [...links, { id: "l2", from: "docs", to: "cmd", created: 1 }] }).map((r) => col(r, 0));
-  assert.equal(two.filter((c) => c === "╭").length + two.filter((c) => c === "╰").length, 4, two.join(""));
-  assert.ok(draw(A, ss, T0, { links: [{ ...links[0], failed: "closed" }] }).every((r) => !/[╭╰┊]/.test(col(r, 0))), "a failed link isn't drawn");
-  assert.ok(draw(A, ss, T0, { links: [{ ...links[0], fired: T0 - 11 * 60_000 }] }).every((r) => !/[╭╰]/.test(col(r, 0))), "nor one that fired long ago");
-  // it fires: a packet from api's lane to web's
-  feedEvents(A, [{ ts: T0, terminal: "web", event: "ChainFired", from: "api", to: "web" }], T0);
-  const dot = (now) => draw(A, ss, now, { links }).findIndex((r) => col(r, 0) === "•");
-  assert.equal(dot(T0), api); assert.equal(dot(T0 + HOP_MS - 1), web);
-  assert.equal(dot(T0 + HOP_MS), -1);
+  const two = [...links, { id: "l2", from: "docs", to: "cmd", created: 1 }];
+  draw(A, ss, T0 + TRACE_MS + 1, { links: two });
+  const g2 = draw(A, ss, T0 + 2 * TRACE_MS + 2, { links: two }).map((r) => col(r, 0));
+  assert.equal(g2.filter((c) => c === "╭").length + g2.filter((c) => c === "╰").length, 4, g2.join(""));
+  // a link that goes (fired long ago, failed, removed) draws itself out, then isn't there
+  const t1 = T0 + 10_000;
+  draw(A, ss, t1, { links: [] });
+  const going = draw(A, ss, t1 + TRACE_MS * 0.5, { links: [] }).map((r) => col(r, 0)).filter((c) => /[╭╰┊]/.test(c)).length;
+  assert.ok(going > 0 && going < 4, `drawing out: ${going}`);
+  assert.ok(draw(A, ss, t1 + TRACE_MS + 1, { links: [] }).every((r) => !/[╭╰┊]/.test(col(r, 0))), "gone");
+  const C = setup(ss);
+  assert.ok(draw(C, ss, T0, { links: [{ ...links[0], failed: "closed" }] }).every((r) => !/[╭╰┊]/.test(col(r, 0))), "a failed link isn't drawn");
+  assert.ok(draw(C, ss, T0, { links: [{ ...links[0], fired: T0 - 11 * 60_000 }] }).every((r) => !/[╭╰]/.test(col(r, 0))), "nor one that fired long ago");
+  // reduced / off: drawn whole at once (no motion)
+  const r0 = laneRows({ sessions: ss, motion: "off", question: () => "", mapHits: [], alive: createAlive(), links, act: { lanes: {} } }, 120, 16, T0).map(plain);
+  assert.equal(col(r0[lo], 0), "╭");
+  // it fires: a packet glides from api's lane to web's along the line
+  const D = setup(ss);
+  draw(D, ss, T0 - 5000, { links });
+  feedEvents(D, [{ ts: T0, terminal: "web", event: "ChainFired", from: "api", to: "web" }], T0);
+  const head = (now) => draw(D, ss, now, { links }).findIndex((r) => col(r, 0) === "●");
+  const hs = [0.3, 0.45, 0.6, 0.75].map((f) => head(T0 + f * HOP_MS));
+  assert.ok(hs.every((y) => y >= lo && y <= hi), `on the line: ${hs}`);
+  assert.ok(api > web ? hs[0] >= hs.at(-1) : hs[0] <= hs.at(-1), `from api toward web: ${hs}`);
+  assert.equal(head(T0 + HOP_MS), -1);
 });
 
 test("gates: ◫ while the verify or review gate runs; a green flash passes, amber sends back", () => {

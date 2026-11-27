@@ -7,6 +7,15 @@ import { sliceAnsi } from "./ansi.mjs";
 import { I, ago, chipOf, clean, cut, fitFirst, fmtTok, line, paint, plural, setMotion, sgrOf, spinner, width } from "./draw.mjs";
 import { segSpans } from "./mouse.mjs";
 
+// A frame where only the lanes move: the Live panel's rows redrawn (the panels beside it as the last full frame
+// drew them, from controlRows' ctx.mid). The rows from ctx.mid.at on, in the body.
+export function liveRows(ctx) {
+  const m = ctx.mid;
+  ctx.mapHits = [];
+  const map = laneRows(ctx, m.midL - 2, m.midH - 2);
+  return panel("Live", m.midL, m.midH, map, { tag: m.tag }).map((r, i) => r + (m.right[i] ?? " ".repeat(m.mR)));
+}
+
 // ---------- pieces ----------
 // A framed panel: thin border, a small uppercase title, an optional tag at the right of the top edge
 export function panel(title, w, h, body, { tag = "", on = false } = {}) {
@@ -342,7 +351,8 @@ export function controlRows(ctx, W, B) {
   ctx.midL = midL;
   const map = laneRows(ctx, midL - 2, midH - 2);
   const nAgents = alive.reduce((n, s) => n + (s.helpers || []).filter((h) => h.status === "running").length, 0);
-  const mapPanel = panel("Live", midL, midH, map, { tag: [plural(ls.sessions, "session"), needText(needTally(sessions)), ls.hidden ? `${ls.hidden} idle` : "", nAgents ? plural(nAgents, "agent") : ""].filter(Boolean).join(" · ") });
+  const mapTag = [plural(ls.sessions, "session"), needText(needTally(sessions)), ls.hidden ? `${ls.hidden} idle` : "", nAgents ? plural(nAgents, "agent") : ""].filter(Boolean).join(" · ");
+  const mapPanel = panel("Live", midL, midH, map, { tag: mapTag });
   const w = ctx.waiting;
   const apH = Math.min(midH - 6, w ? 13 : 3); // nothing waiting: a 3-row strip, the commander gets the rest
   const ab = [];
@@ -414,6 +424,8 @@ export function controlRows(ctx, W, B) {
   ctx.cmdTop = (topH || 0) + apH; // body row where the commander panel starts
   ctx.cmdBottom = ctx.cmdTop + chH;
   const right = [...apPanel, ...chPanel];
+  // (what liveRows needs to redraw the Live panel alone: where its rows are, and what sits to their right)
+  ctx.mid = { at: out.length, midL, midH, mR, tag: mapTag, right };
   out.push(...mapPanel.map((r, i) => r + (right[i] ?? " ".repeat(mR))));
   ctx.mapTop = (topH ? topH : 0) + 1; // body row (0-based) where the map's canvas starts
 

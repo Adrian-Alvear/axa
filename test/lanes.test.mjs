@@ -113,7 +113,7 @@ test("lanes: selection hints, agents line, scrolling with +N more, idle note, em
   assert.match(rows[0], /^ ◆ AXA\s/); assert.match(rows[1], /charlie .*NEEDS YOU\s+deploy:preview\?  y yes · x no\s+waiting 2m/);
   assert.match(rows[2], /alpha .*WORKING\s+npm test\s+\+2 agents/);
   assert.match(rows[3], /^ ├─+ \S builder  Edit x/, "its agents, as branches under it");
-  assert.match(rows[4], /^ └─+ \S reviewer/);
+  assert.match(rows[4], /^ ╰─+ \S reviewer/, "the last one: a rounded corner");
   assert.ok(ctx.mapHits.some((h) => h.agent === "h2" && h.id === "alpha"), "each agent is clickable");
   assert.equal(ctx.anim, true, "a working spinner, a pulsing needs-you glyph");
   // not selected: no hint

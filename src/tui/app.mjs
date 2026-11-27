@@ -20,10 +20,10 @@ import { MODES, RECAP_IDLE_MS } from "../core/attention.mjs";
 import { usd } from "../core/usage.mjs";
 import { commentable } from "../core/diffcomments.mjs";
 import { LiveView } from "./live.mjs";
-import { agentDetail, agentName, axaStatusLine, controlRows, msgText, selectedText } from "./control.mjs";
+import { agentDetail, agentName, axaStatusLine, controlRows, liveRows, msgText, selectedText } from "./control.mjs";
 import { laneRows, laneSessions, needTally } from "./lanes.mjs";
 import { NEEDS as WS_NEEDS, wsHit, compose, cycleFocus, messageBody, moveSel, neighbor, normWorkspace, paneBlock, paneHeader, paneParts, paneRects, placeRef, pruneTabs, removePane, saveWorkspace, selectable, sideWidth, sidebarLines, slimOrder, slimRows, slimWanted, sidebarRows, topLine, toggleZoom, addTab, closeTab } from "./workspace.mjs";
-import { FRAME_MS, createAlive, feedEvents, glyphSet } from "./alive.mjs";
+import { AMBIENT_MS, FRAME_MS, createAlive, feedEvents, glyphSet } from "./alive.mjs";
 import { copyToClipboard, pasteFile, readClipboard } from "./clipboard.mjs";
 import { hintKey, hitAt, makeArm, overlayHit, segSpans } from "./mouse.mjs";
 
@@ -398,7 +398,7 @@ export async function runTui() {
   function commanderStatus() {
     const c = commander();
     if (!c) return { mode: "", activity: "", lines: [] };
-    if (statusCache.id === c.id && Date.now() - statusCache.at < 1000) return statusCache.st;
+    if (statusCache.id === c.id && Date.now() - statusCache.at < 2000) return statusCache.st; // (read every 2 s: each read starts a process)
     capture(`status:${c.id}`, c.id, (txt) => { statusCache = txt != null ? { at: Date.now(), id: c.id, st: parseStatus(txt) } : { ...statusCache, at: Date.now() }; });
     return statusCache.id === c.id ? statusCache.st : { mode: "", activity: "", lines: [] };
   }
@@ -548,7 +548,9 @@ export async function runTui() {
 
   // ---------- the frame ----------
   let timer = null, prevRows = [], hits = [], tabHits = [];
-  const schedule = () => { if (!timer && !quitting) timer = setTimeout(() => { timer = null; draw(); }, 16); };
+  // (anything that asks for a frame through schedule() changed more than the lanes: the next frame is a full one)
+  let dirty = true, fullAt = 0, fullSize = "";
+  const schedule = () => { dirty = true; if (!timer && !quitting) timer = setTimeout(() => { timer = null; draw(); }, 16); };
   // the title's clock (formatting a time is slow: once a minute, not every animation frame)
   let clockAt = -1, clockStr = "";
   const clockText = () => { const m = Math.floor(Date.now() / 60_000); if (m !== clockAt) { clockAt = m; clockStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); } return clockStr; };
@@ -921,7 +923,17 @@ export async function runTui() {
   function draw() {
     if (quitting) return;
     W = out.columns || 120; H = out.rows || 36;
-    const rows = frame();
+    // On Control, between full frames (at most AMBIENT_MS apart), a tick where only the lanes move redraws just the
+    // Live panel; every other row stays as the last full frame drew it. Input, polls, anything that called
+    // schedule(): a full frame.
+    let rows;
+    const quick = !dirty && screen === "hub" && !overlay && PANELS[focus] === "control" && ctl?.mid && Date.now() - fullAt < AMBIENT_MS && prevRows.length === H && fullSize === `${W}x${H}`;
+    if (quick) {
+      rows = prevRows.slice();
+      const live = liveRows(ctl), y = ctl.y0 - 1 + ctl.mid.at;
+      for (let i = 0; i < live.length; i++) rows[y + i] = live[i];
+    } else { rows = frame(); fullAt = Date.now(); fullSize = `${W}x${H}`; }
+    dirty = false;
     let o = `${ESC}[?25l`;
     o += rowsOut(rows, prevRows, true);
     prevRows = rows;
@@ -1946,14 +1958,18 @@ export async function runTui() {
   const pollActivity = () => call("/api/activity?minutes=60&limit=80").then((a) => { act = a; feedEvents(alive, a?.events, Date.now()); schedule(); }, () => {});
   pollActivity();
   setInterval(() => { if (screen === "hub" && (PANELS[focus] === "control" || wsHasMap())) pollActivity(); }, 2000);
-  // Control's one animation clock: ~12 fps while something on the lanes moves (ctl.next, from the last draw: a
-  // packet in flight, a breathing glyph, a pulse), else when the next thing is due (a flicker, a queued packet),
-  // at most a second (the strips' newest bucket, the times); unchanged rows aren't rewritten, so an idle screen
-  // doesn't change at all
+  // Control's one animation clock: 20 fps while something on the lanes travels, 10 while only the ambient motion
+  // runs (ctl.next, from the last draw), else when the next thing is due (a flicker, a queued packet), at most a
+  // second (the strips' newest bucket, the times); unchanged cells aren't rewritten, so an idle screen doesn't
+  // change at all. The frame is drawn on the tick itself (not queued behind another timer), and the next tick is
+  // timed from when this one started, so frames keep an even beat; positions come from the clock, so a late
+  // frame shows things further along instead of stuttering.
   const ctlTick = () => {
+    const t0 = Date.now();
     const map = !overlay && wsHasMap(), on = (screen === "hub" && !overlay && PANELS[focus] === "control") || map;
-    if (on) schedule();
-    setTimeout(ctlTick, !on ? 400 : motionNow() === "off" ? 1000 : Math.min(1000, Math.max(FRAME_MS, (map ? wsMapCtx.next : ctl.next) ?? 1000)));
+    if (on) { if (timer) { clearTimeout(timer); timer = null; } draw(); }
+    const want = !on ? 400 : motionNow() === "off" ? 1000 : Math.min(1000, Math.max(FRAME_MS, (map ? wsMapCtx.next : ctl.next) ?? 1000));
+    setTimeout(ctlTick, Math.max(5, want - (Date.now() - t0)));
   };
   ctlTick();
   setInterval(() => { if (screen === "hub" && !overlay) pollHub(); }, 5000);

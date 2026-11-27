@@ -11,11 +11,11 @@ const plain = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
 const T0 = 1_800_000_000_000;
 const S = (id, status, extra = {}) => ({ id, name: id, mode: "claude", alive: true, status, created: T0 - 3600_000, ...extra });
 
-test("packets: leave from the name, reach the doing text in ~600 ms, at most 3 in flight per row", () => {
+test("packets: leave from the name, glide to the doing text in PACKET_MS, at most 3 in flight per row", () => {
   const p = { track: "l:a", kind: "read", start: T0 };
   assert.equal(packetAt(p, T0 - 1, 20), null, "not left yet");
   assert.equal(packetAt(p, T0, 20), 0);
-  const cols = [0, 100, 200, 300, 400, 500, 590].map((dt) => packetAt(p, T0 + dt, 20));
+  const cols = [0, 0.15, 0.3, 0.5, 0.7, 0.85, 0.99].map((f) => packetAt(p, T0 + f * PACKET_MS, 20));
   for (let i = 1; i < cols.length; i++) assert.ok(cols[i] >= cols[i - 1], `moves forward: ${cols}`);
   assert.ok(cols.at(-1) >= 18, "almost there by the end");
   assert.equal(packetAt(p, T0 + PACKET_MS, 20), null, "arrived");
@@ -152,15 +152,15 @@ test("drawn: full motion flies packets and breathes; reduced keeps only colour; 
   setTheme("axa");
   const full = draw("full", T0 + 200);
   const lane = plain(full.rows.find((r) => / a /.test(plain(r)) && /WORKING/.test(plain(r))));
-  assert.match(lane, /•/, "the step flies along the lane");
-  assert.match(plain(full.rows.find((r) => /builder/.test(plain(r)))), /├?└?─*•─*/, "and the agent's along its branch");
+  assert.match(lane, /●/, "the step glides along the lane");
+  assert.match(plain(full.rows.find((r) => /builder/.test(plain(r)))), /[├╰][─•·]*●[─•·]*/, "and the agent's along its branch");
   assert.equal(full.ctx.anim, true);
   const reduced = draw("reduced", T0 + 200);
-  assert.doesNotMatch(reduced.rows.map(plain).join("\n"), /•/, "reduced: no packets");
+  assert.doesNotMatch(reduced.rows.map(plain).join("\n"), /[●•]/, "reduced: no packets");
   assert.match(reduced.rows.map(plain).join("\n"), / ✻ builder/, "a still glyph");
   assert.equal(reduced.ctx.anim, true, "but the needs-you pulse and the strip still change colour");
   const off = draw("off", T0 + 200);
-  assert.doesNotMatch(off.rows.map(plain).join("\n"), /•/);
+  assert.doesNotMatch(off.rows.map(plain).join("\n"), /[●•]/);
   assert.equal(off.ctx.next, null, "off: nothing to redraw for");
   assert.deepEqual(draw("off", T0 + 900).rows, off.rows, "and later frames are the same");
   // still when idle: no motion state changes, nothing working

@@ -17,7 +17,7 @@
 // Pure parts (ordering, bucketing, layout, time text) are exported for the tests.
 import { I, clean, cut, line, look, mix, width } from "./draw.mjs";
 import { graphemes } from "./width.mjs";
-import { AMBIENT_MS, ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, arcCells, branchBudget, branchView, breath, doingSince, doneFade, dotRow, fanSize, flicker, flickerNext, gateText, gateView, heartbeat, linkCells, mergeCells, observeSessions, packetAt, pending, reportLine, shimmer, slideOrder, sliding, spinFrames, travelRow, treeOrder, typeIn, wave } from "./alive.mjs";
+import { AMBIENT_MS, ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, branchBudget, branchView, breath, doingSince, doneFade, fanSize, flicker, flickerNext, flowBand, gateText, gateView, heartbeat, linkSpan, mergeCells, observeLinks, observeSessions, pathTrail, pathView, pending, reportLine, shimmer, slideOrder, sliding, spinFrames, trailCells, treeOrder, typeIn, wave } from "./alive.mjs";
 
 export const LANE_IDLE_MS = 20 * 60_000; // a finished session leaves the lanes after this long idle
 export const LINK_SHOW_MS = 10 * 60_000; // a link that fired stays drawn (dim) this long
@@ -146,11 +146,15 @@ const HINT = "y yes · x no";
 const phaseOf = (id) => { let h = 7; for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 2654435761); return (h >>> 0) % 4000; };
 // the doing text with the shimmer's bright band over it
 function shimmerSegs(text, now, phase) {
-  const g = graphemes(text), b = shimmer(g.length, now, phase);
+  // (one column per ambient tick: an even pace, never a jump of several cells)
+  const g = graphemes(text), b = shimmer(g.length, now, phase, { speed: 1000 / AMBIENT_MS, band: 3, gap: 14 });
   return mergeCells(g.map((ch, i) => [ch, b[i] > 0 ? mix("text", "hi", Math.ceil(b[i] * 3) / 3) : "text"]));
 }
 // an agent's branch with reduced or no motion: there or not (a finished one shows its ✓ while it flashes)
 const stillView = (b, now, full, color) => (b.ended ? (color && now - b.ended < FLASH_MS ? { run: full, chars: Infinity, mark: b.failed ? "fail" : "done", flash: 1 - (now - b.ended) / FLASH_MS } : { gone: true }) : { run: full, chars: Infinity, mark: "spin", flash: 0 });
+
+// a trail cell's colour: the packet's own at the head, fading toward the frame behind it
+const trailRole = (role, lv) => (lv === 0 ? role : mix(role, "frame", lv === 1 ? 0.45 : 0.75));
 
 // a lane's fan-out size, worked out once per poll (the helpers list is a new array each poll)
 const fans = new WeakMap();
@@ -228,15 +232,18 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
   const room = L.doing && cols >= 50 && fitsAll ? rows - lanes.length - footer - (nSessions ? 0 : 1) : 0;
   const want = branchBudget(views.map((v) => v.length), lanes.findIndex((s) => s.id === ctx.selId), room);
   // packets on a track `cells` long (the strip's cells or a branch's run)
+  // -> [[cell, glyph, role]]: each packet as ● with a fading trail (• then ·) behind it, eased, from the clock
   const flying = (tracks, n) => {
     if (!A || !full) return [];
     const ps = A.packets.filter((p) => tracks(p)).sort((a, b) => a.start - b.start), at = [];
     for (const p of ps) {
       if (now < p.start) { wake(p.start - now); continue; }
-      const c = packetAt(p, now, n);
-      if (c != null) { at.push([c, p]); wake(); }
+      const cs = trailCells(p.start, now, n);
+      if (cs.length) { at.push(cs.map(([c, lv]) => [c, G.trail[lv], trailRole(KIND_ROLE[p.kind], lv)])); wake(); }
     }
-    return at.slice(-PACKET_CAP);
+    // (the newest drawn last, on top; the trails first so a head is never hidden by another's trail)
+    const keep = at.slice(-PACKET_CAP);
+    return [...keep.flatMap((cs) => cs.slice(1)), ...keep.map((cs) => cs[0])];
   };
   const R = []; // rows as segments (the gutter first: the commander's sends travel down it), drawn at the end
   for (let k = start; k < Math.min(lanes.length, start + per); k++) {
@@ -271,7 +278,7 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       wake();
     } else if (color && pt != null && now < pt) wake(pt - now);
     const vis = views[k].slice(0, want[k] || 0), shownAgents = new Set(vis.map(([b]) => `a:${b.h.id}`));
-    for (const [c, p] of flying((p) => p.lane === s.id && (p.track === `l:${s.id}` || !shownAgents.has(p.track)), cells.length)) cells[c] = [G.packet, KIND_ROLE[p.kind]];
+    for (const [c, ch, r] of flying((p) => p.lane === s.id && (p.track === `l:${s.id}` || !shownAgents.has(p.track)), cells.length)) cells[c] = [ch, r];
     segs.push(...mergeCells(cells), head, [fit(x.word, L.statusW), wordRole]);
     const hint = sel && s.status === "waiting" && s.choices;
     // a gate on it (◫ while it runs; a green or amber flash as it ends), or an agent's report coming back
@@ -306,7 +313,12 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       const nextUp = rest.findIndex(([, , d]) => d < depth), sibs = (nextUp < 0 ? rest : rest.slice(0, nextUp)).some(([, , d]) => d === depth);
       const last = !sibs, Bd = runOf(depth);
       const run = Array.from({ length: v.run }, () => [G.run, "frame"]);
-      for (const [c, p] of flying((p) => p.track === `a:${h.id}`, run.length)) run[c] = [G.packet, KIND_ROLE[p.kind]];
+      // a working agent's line carries a slow, faint band of light from its lane to it (work flowing that way)
+      if (full && v.mark === "spin" && v.chars === Infinity && run.length > 1) {
+        const band = flowBand(run.length, ta, phaseOf(h.id));
+        for (let c = 0; c < run.length; c++) if (band[c] > 0) run[c] = [G.run, mix("frame", "violet", Math.ceil(band[c] * 2) / 4)];
+      }
+      for (const [c, ch, r] of flying((p) => p.track === `a:${h.id}`, run.length)) run[c] = [ch, r];
       // its report going back up the branch: ✓ (or a red ✕) from its mark to where it meets the lane
       let tee = [last ? G.end : G.tee, "frame"];
       if (v.back != null) {
@@ -336,33 +348,51 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       hits.push({ col0, col1: cols - 1, row0: R.length - 1, row1: R.length - 1, id: s.id, agent: h.id });
     });
   }
-  // the gutter: links between sessions as a dim dotted connector (╭ ┊ ╰), drawn whatever the motion setting
+  // the gutter: links between sessions as a dim dotted connector (╭ ┊ ╰), drawn whatever the motion setting; with
+  // motion, a new one draws itself in from its source and one that goes draws itself out
   const laneAt = (ref) => R.findIndex((r) => !r.branch && (ref.id ? r.lane === ref.id : ref.name && (r.name === ref.name || r.project === ref.name)));
-  for (const k of ctx.links || []) {
-    if (k.failed || (k.fired && now - k.fired > LINK_SHOW_MS)) continue;
+  const shown = (ctx.links || []).filter((k) => !k.failed && !(k.fired && now - k.fired > LINK_SHOW_MS));
+  if (A && full) observeLinks(A, shown, now);
+  const linkList = A && full ? [...A.links.values()] : shown.map((k) => ({ from: k.from, to: k.to, born: 0, gone: 0 }));
+  // the rows of a vertical path from row a to row b, source first
+  const pathRows = (a, b) => Array.from({ length: Math.abs(b - a) + 1 }, (_, i) => a + (b > a ? i : -i));
+  const corner = (y, a, b, top, bot, mid) => (y === Math.min(a, b) ? top : y === Math.max(a, b) ? bot : mid);
+  for (const k of linkList) {
     const a = laneAt({ id: k.from }), b = laneAt({ id: k.to });
-    if (a < 0 || b < 0) continue;
+    if (a < 0 || b < 0 || a === b) continue;
+    const ys = pathRows(a, b), sp = A && full ? linkSpan(k, now, ys.length) : { lo: 0, hi: ys.length };
+    if (sp.moving) wake();
     // (links that overlap share the column: an end shows over another link's dotted line)
-    for (const [y, ch] of linkCells(a, b, set)) if (R[y].segs[0][0] === " " || (R[y].segs[0][0] === G.link && ch !== G.link)) R[y].segs[0] = [ch, "frame"];
+    for (let i = sp.lo; i < sp.hi; i++) {
+      const y = ys[i], ch = corner(y, a, b, G.linkTop, G.linkBot, G.link);
+      if (R[y].segs[0][0] === " " || (R[y].segs[0][0] === G.link && ch !== G.link)) R[y].segs[0] = [ch, "frame"];
+    }
   }
   if (A && full) {
-    // dots in the gutter: the commander's sends (down to the session), a session's done / needs-you (up to the
-    // commander), a link's hand-off (from lane to lane)
+    // Lines that trace themselves in along the gutter, carry a packet with a soft trail, and trace themselves out:
+    // the commander's sends (down to the session), a session's done / needs-you (up to the commander), a link's
+    // hand-off (from lane to lane, over its dotted line)
     const cmdRow = R.findIndex((r) => !r.branch && lanes.find((s) => s.id === r.lane)?.mode === "axa");
-    const dots = [
-      ...A.sends.map((d) => ({ start: d.start, ms: SEND_MS, from: laneAt({ id: d.from }), to: laneAt(d.to), cell: [G.dot, "hi"] })),
-      ...A.ups.map((d) => ({ start: d.start, ms: SEND_MS, from: laneAt({ id: d.from }), to: cmdRow, cell: [G.dot, d.kind === "done" ? "done" : "waitHi"] })),
-      ...A.hops.map((d) => ({ start: d.start, ms: HOP_MS, from: laneAt(d.from), to: laneAt(d.to), cell: [G.dot, "accent"] })),
+    const paths = [
+      ...A.sends.map((d) => ({ start: d.start, ms: SEND_MS, from: laneAt({ id: d.from }), to: laneAt(d.to), role: "accent" })),
+      ...A.ups.map((d) => ({ start: d.start, ms: SEND_MS, from: laneAt({ id: d.from }), to: cmdRow, role: d.kind === "done" ? "done" : "wait" })),
+      ...A.hops.map((d) => ({ start: d.start, ms: HOP_MS, from: laneAt(d.from), to: laneAt(d.to), role: "violet" })),
     ];
-    for (const d of dots) {
+    const tracePath = (d, ys, put, ends) => {
+      const v = pathView(d.start, now, ys.length, d.ms);
+      if (!v) return;
+      wake();
+      // the line: dim, with the band of light flowing toward the target
+      const band = flowBand(ys.length, now - d.start, 0);
+      for (let i = v.lo; i < v.hi; i++) put(ys[i], ends(ys[i]), mix("frame", d.role, 0.35 + Math.ceil(band[i] * 2) / 4));
+      for (const [i, lv] of pathTrail(d.start, now, ys.length, d.ms).reverse()) put(ys[i], G.trail[lv], trailRole(d.role, lv));
+    };
+    for (const d of paths) {
       if (now < d.start) { wake(d.start - now); continue; }
       if (d.from < 0 || d.to < 0 || d.from === d.to) continue;
-      const y = d.ms === SEND_MS ? dotRow(d, now, d.from, d.to) : travelRow(d.start, now, d.from, d.to, d.ms);
-      if (y == null) continue;
-      R[y].segs[0] = d.cell;
-      wake();
+      tracePath(d, pathRows(d.from, d.to), (y, ch, role) => { R[y].segs[0] = [ch, role]; }, (y) => corner(y, d.from, d.to, G.linkTop, G.linkBot, G.vbar));
     }
-    // agent to agent: an arc between the two rows (just left of their marks) with a packet along it
+    // agent to agent: an arc between the two rows (just left of their marks), traced in, a packet along it, traced out
     for (const c of A.arcs) {
       if (now < c.start) { wake(c.start - now); continue; }
       if (now >= c.start + ARC_MS) continue;
@@ -371,11 +401,8 @@ export function laneRows(ctx, cols, rows, now = Date.now()) {
       if (a < 0 || b < 0) continue;
       // from the lane itself (the lead messaging an agent): the arc starts on its first branch row
       if (R[a].arcIdx == null) a += b > a ? 1 : -1;
-      if (a === b) continue;
-      for (const [y, ch] of arcCells(a, b, set)) if (R[y].arcIdx != null && [" ", G.run].includes(R[y].segs[R[y].arcIdx][0])) R[y].segs[R[y].arcIdx] = [ch, "violet"];
-      const y = travelRow(c.start, now, a, b, ARC_MS);
-      if (y != null && R[y].arcIdx != null) R[y].segs[R[y].arcIdx] = [G.packet, "pAgent"];
-      wake();
+      if (a === b || R[a].arcIdx == null || R[b].arcIdx == null) continue;
+      tracePath({ start: c.start, ms: ARC_MS, role: "violet" }, pathRows(a, b), (y, ch, role) => { if (R[y].arcIdx != null) R[y].segs[R[y].arcIdx] = [ch, ch === G.trail[0] ? "pAgent" : role]; }, (y) => corner(y, a, b, G.arcTop, G.arcBot, G.vbar));
     }
   }
   for (const r of R) out.push(line(r.segs, cols, [], r.on));
