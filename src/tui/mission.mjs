@@ -19,7 +19,7 @@
 // needs-you runs up, a link's hand-off runs from one card to the other, a working session's line carries a slow
 // band of light; inside a card agents grow, work (packets, a flow along their line), report back and fold.
 // Motion "reduced" keeps only colour changes, "off" keeps everything still. planMission is pure and tested.
-import { I, clean, cut, gitText, line, look, mix, sgrOf, width } from "./draw.mjs";
+import { I, clean, cut, gitText, look, mix, paint, sgrOf, width } from "./draw.mjs";
 import { graphemes, gw } from "./width.mjs";
 import { readableStep } from "../core/steptext.mjs";
 import { AMBIENT_MS, ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, branchView, breath, doingSince, doneFade, fanSize, flicker, flickerNext, flowBand, gateText, gateView, heartbeat, observeSessions, pathTrail, pathView, pending, reportLine, shimmer, spinFrames, trailCells, treeOrder, typeIn, wave } from "./alive.mjs";
@@ -171,10 +171,22 @@ function stepsBySession(events) {
 }
 // one UTF-16 unit, one column, no combining marks (the ranges width.mjs's fast path trusts)
 const ONE_COL = /^[\x20-\x7e\xa0-˿‐-‧‰- ←-⏿─-➿]*$/;
+// per poll, not per frame: each session's words (by its object), the steps by session (by the events list)
+const said = new WeakMap(), stepMemo = new WeakMap();
+const stepsOf = (events) => { if (!events) return new Map(); let m = stepMemo.get(events); if (!m) stepMemo.set(events, (m = stepsBySession(events))); return m; };
 // A grid of cells [char, role] the size of the panel ("" after a wide character); rows of segments at the end
+// (the grid is reused from frame to frame, cleared rather than made anew: less for the garbage collector)
+const grids = new Map(); // "colsxrows" -> { ch, ro }
 function canvas(cols, rows) {
-  const ch = Array.from({ length: rows }, () => Array(cols).fill(" ")), ro = Array.from({ length: rows }, () => Array(cols).fill(""));
-  const hl = Array.from({ length: rows }, () => null);
+  let g = grids.get(`${cols}x${rows}`);
+  if (!g) {
+    if (grids.size > 4) grids.clear();
+    g = { ch: Array.from({ length: rows }, () => Array(cols)), ro: Array.from({ length: rows }, () => Array(cols)) };
+    grids.set(`${cols}x${rows}`, g);
+  }
+  const { ch, ro } = g;
+  for (let y = 0; y < rows; y++) { ch[y].fill(" "); ro[y].fill(""); }
+  const hl = Array(rows).fill(null);
   return {
     put(y, x, text, role, maxW = cols - x) {
       if (y < 0 || y >= rows || x < 0) return 0;
@@ -210,7 +222,7 @@ function canvas(cols, rows) {
           const last = segs.at(-1);
           if (last && last[1] === r) last[0] += row[x]; else segs.push([row[x], r]);
         }
-        return line(segs, cols);
+        return segs.map(([t, r]) => paint(r, t)).join(""); // (exactly `cols` wide already: no measuring)
       });
     },
   };
@@ -240,7 +252,7 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
     return C.rows();
   }
   const cardSessions = work.filter((s) => !isIdle(s, ctx.selId)), chipSessions = work.filter((s) => isIdle(s, ctx.selId));
-  const steps = stepsBySession(ctx.act?.events);
+  const steps = stepsOf(ctx.act?.events);
   const times = ctx.act?.lanes || {};
   const linksShown = (ctx.links || []).filter((k) => !k.failed && !(k.fired && now - k.fired > LINK_SHOW_MS));
   const nameById = new Map(work.map((s) => [s.id, clean(s.name)]));
@@ -253,8 +265,12 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
   }
   // what each card has to say
   const info = cardSessions.map((s) => {
-    const agents = runningAgents(s), fan = fanOf(s.helpers);
+    const agents = runningAgents(s);
     const branches = A ? bySid.get(s.id) || [] : agents.map((h) => ({ sid: s.id, h, born: 0, ended: 0 }));
+    // its words change only when a poll brings new data (a new session object, events or links): worked out once
+    const memo = said.get(s);
+    if (memo && memo.events === ctx.act?.events && memo.links === ctx.links && memo.set === set) return { s, branches, time: laneTime(s, now), ...memo.v };
+    const fan = fanOf(s.helpers);
     const out = linksShown.filter((k) => k.from === s.id && !k.fired && nameById.has(k.to)).map((k) => `⇢ ${nameById.get(k.to)}`);
     const inc = linksShown.filter((k) => k.to === s.id && !k.fired && nameById.has(k.from)).map((k) => `⇠ ${nameById.get(k.from)}`);
     const git = s.git && (s.git.files || s.git.ahead) ? clean(gitText(s.git)) : "";
@@ -269,7 +285,9 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
     for (const o of own) o.text = o.n > 1 ? `${o.base} ×${o.n}` : o.base;
     const doing = laneDoing(s, ctx.question);
     const recent = (own[0]?.base === doing ? own.slice(1) : own).slice(0, 8);
-    return { s, doing, word: laneWord(s), time: laneTime(s, now), branches, meta, recent };
+    const v = { doing, word: laneWord(s), meta, recent };
+    said.set(s, { events: ctx.act?.events, links: ctx.links, set, v });
+    return { s, branches, time: laneTime(s, now), ...v };
   });
   // the branches each card would show (sub-agents under their parent, one level deeper)
   const nameW = Math.min(16, Math.max(5, ...work.map((s) => width(clean(s.name)))));

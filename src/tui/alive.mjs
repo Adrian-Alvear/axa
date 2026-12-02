@@ -16,7 +16,7 @@
 // createAlive() holds what the hub has seen (events, statuses, agents, order) so it knows what just changed.
 import { graphemes } from "./width.mjs";
 
-export const FRAME_MS = 62; // one animation clock, 16 fps (20 fps cost ~6.3% of a core on the busy demo), only while something travels; idle: none at all
+export const FRAME_MS = 70; // one animation clock, ~14 fps (more cost too much on the busy demo), only while something travels; idle: none at all
 // a packet's trail covers the ground it crossed since the last frame (• half a frame back, · a whole frame back):
 // however fast it goes, head and trail join into one gliding line
 export const TRAIL_MS = FRAME_MS / 2;

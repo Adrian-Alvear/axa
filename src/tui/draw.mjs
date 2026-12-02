@@ -26,7 +26,8 @@ export const THEMES = {
 export const THEME_NAMES = Object.keys(THEMES);
 export const truecolor = () => /truecolor|24bit/i.test(process.env.COLORTERM || "") || !!process.env.WT_SESSION || /iTerm|WezTerm|vscode/i.test(process.env.TERM_PROGRAM || "");
 let theme = THEMES.terminal;
-export const setTheme = (name) => { theme = process.env.NO_COLOR || process.env.TERM === "dumb" ? THEMES.mono : THEMES[name] || THEMES.terminal; };
+const mixed = new Map(); // mix()'s answers
+export const setTheme = (name) => { mixed.clear(); theme = process.env.NO_COLOR || process.env.TERM === "dumb" ? THEMES.mono : THEMES[name] || THEMES.terminal; };
 export const paint = (role, s) => { const c = theme[role] ?? role; return c && c !== "0" ? `${ESC}[${c}m${s}${ESC}[0m` : s; };
 // a role's raw SGR (to color a background run that contains other colors)
 export const sgrOf = (role) => theme[role] ?? "";
@@ -34,14 +35,21 @@ export const sgrOf = (role) => theme[role] ?? "";
 // of the two roles (the terminal's 16 colours, mono). A role is a theme key or a raw SGR string; bold follows the
 // nearer one. (Quantized to 16 steps, so a fade doesn't make a new frame for every millisecond.)
 const RGB_SGR = /38;2;(\d+);(\d+);(\d+)/;
+// (the answers are remembered in `mixed`: a few roles at 16 steps, asked again every frame; forgotten when the
+// theme changes)
 export function mix(a, b, t) {
   t = Math.round(Math.max(0, Math.min(1, t)) * 16) / 16;
   if (t <= 0) return a;
   if (t >= 1) return b;
+  const key = `${a}|${b}|${t}`, hit = mixed.get(key);
+  if (hit !== undefined) return hit;
   const sa = theme[a] ?? a, sb = theme[b] ?? b, A = RGB_SGR.exec(sa), B = RGB_SGR.exec(sb);
-  if (!A || !B) return t < 0.5 ? a : b;
-  const c = [1, 2, 3].map((i) => Math.round(+A[i] + (B[i] - A[i]) * t));
-  return `${/^1;/.test(t < 0.5 ? sa : sb) ? "1;" : ""}38;2;${c.join(";")}`;
+  let out;
+  if (!A || !B) out = t < 0.5 ? a : b;
+  else { const c = [1, 2, 3].map((i) => Math.round(+A[i] + (B[i] - A[i]) * t)); out = `${/^1;/.test(t < 0.5 ? sa : sb) ? "1;" : ""}38;2;${c.join(";")}`; }
+  if (mixed.size > 4000) mixed.clear();
+  mixed.set(key, out);
+  return out;
 }
 
 // ---------- icons: Nerd Font glyphs, or plain Unicode that every font has ----------
