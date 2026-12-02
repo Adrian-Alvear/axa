@@ -2,7 +2,8 @@
 // see lanes.mjs), metrics and activity on top, what needs your approval and the
 // commander on the right, the sessions table and the log underneath.
 import { areaChart } from "./canvas.mjs";
-import { laneRows, laneSessions, needTally, needText } from "./lanes.mjs";
+import { laneSessions, needTally, needText } from "./lanes.mjs";
+import { missionRows } from "./mission.mjs";
 import { sliceAnsi } from "./ansi.mjs";
 import { I, ago, chipOf, clean, cut, fitFirst, fmtTok, line, paint, plural, setMotion, sgrOf, spinner, width } from "./draw.mjs";
 import { segSpans } from "./mouse.mjs";
@@ -12,7 +13,7 @@ import { segSpans } from "./mouse.mjs";
 export function liveRows(ctx) {
   const m = ctx.mid;
   ctx.mapHits = [];
-  const map = laneRows(ctx, m.midL - 2, m.midH - 2);
+  const map = missionRows(ctx, m.midL - 2, m.midH - 2);
   return panel("Live", m.midL, m.midH, map, { tag: m.tag }).map((r, i) => r + (m.right[i] ?? " ".repeat(m.mR)));
 }
 
@@ -349,7 +350,7 @@ export function controlRows(ctx, W, B) {
   const ls = laneSessions(sessions, ctx.selId), cmd = sessions.find((s) => s.mode === "axa" && s.alive);
   const midL = !ls.sessions && !commanderAgents(cmd).length ? Math.round(W * 0.38) : L, mR = W - midL;
   ctx.midL = midL;
-  const map = laneRows(ctx, midL - 2, midH - 2);
+  const map = missionRows(ctx, midL - 2, midH - 2);
   const nAgents = alive.reduce((n, s) => n + (s.helpers || []).filter((h) => h.status === "running").length, 0);
   const mapTag = [plural(ls.sessions, "session"), needText(needTally(sessions)), ls.hidden ? `${ls.hidden} idle` : "", nAgents ? plural(nAgents, "agent") : ""].filter(Boolean).join(" · ");
   const mapPanel = panel("Live", midL, midH, map, { tag: mapTag });

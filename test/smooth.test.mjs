@@ -3,8 +3,8 @@
 // and frames where only the lanes move redrawing just the Live panel.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AMBIENT_MS, FRAME_MS, PACKET_MS, PATH_MS, SLIDE_MS, TRACE_MS, TRAIL_MS, branchView, createAlive, easeInOutCubic, easeOutCubic, feedEvents, flowBand, linkSpan, observeLinks, observeSessions, packetPos, pathTrail, pathView, slideKey, trailCells } from "../src/tui/alive.mjs";
-import { laneRows } from "../src/tui/lanes.mjs";
+import { AMBIENT_MS, FRAME_MS, PACKET_MS, PATH_MS, TRACE_MS, TRAIL_MS, branchView, createAlive, easeInOutCubic, easeOutCubic, feedEvents, flowBand, observeSessions, packetPos, pathTrail, pathView, trailCells } from "../src/tui/alive.mjs";
+import { missionRows } from "../src/tui/mission.mjs";
 import { controlRows, liveRows } from "../src/tui/control.mjs";
 
 const T0 = 1_800_000_000_000;
@@ -17,10 +17,7 @@ test("cubic easing: starts and lands gently, symmetric, monotonic", () => {
   for (let t = 0; t < 1; t += 0.01) assert.ok(easeInOutCubic(t + 0.01) >= easeInOutCubic(t));
   assert.ok(easeOutCubic(0.2) > 0.4, "out: quick, then settling");
   assert.equal(easeInOutCubic(-1), 0); assert.equal(easeInOutCubic(2), 1);
-  // slides and branches use it too
-  const o = { idx: 4, from: 0, start: T0 };
-  assert.equal(slideKey(o, T0 + SLIDE_MS / 2), 2);
-  assert.ok(slideKey(o, T0 + SLIDE_MS * 0.1) < 0.4 * 0.1 * 4 + 0.1, "a slide starts gently");
+  // branches grow on it too
   const g = [0.1, 0.5, 0.9].map((f) => branchView({ born: T0, ended: 0 }, T0 + f * 550, 20).run);
   assert.ok(g[0] <= 1 && g[1] === 10 && g[2] >= 19, `grows eased: ${g}`);
 });
@@ -41,9 +38,9 @@ test("time-based: a packet's place depends only on the clock, so a late or skipp
   // drawn: two frames at the same clock time are the same; a frame 3 ticks late shows the packet further along
   const A = createAlive(), ss = [{ id: "a", name: "a", mode: "claude", alive: true, status: "working", created: T0 - 3600_000 }];
   const ctx = () => ({ sessions: ss, motion: "full", question: () => "", mapHits: [], alive: A, act: { lanes: {} } });
-  laneRows(ctx(), 120, 4, T0 - 5000); feedEvents(A, [], T0 - 5000);
+  missionRows(ctx(), 120, 4, T0 - 5000); feedEvents(A, [], T0 - 5000);
   feedEvents(A, [{ ts: T0, terminal: "a", event: "PreToolUse", tool: "Read" }], T0);
-  const head = (now) => plain(laneRows(ctx(), 120, 4, now)[0]).indexOf("●");
+  const head = (now) => plain(missionRows(ctx(), 120, 4, now)[1]).indexOf("●"); // (its card's header: the strip)
   assert.equal(head(T0 + 300), head(T0 + 300));
   assert.ok(head(T0 + 300 + 3 * FRAME_MS) > head(T0 + 300));
 });
@@ -72,16 +69,6 @@ test("lines trace in from the source, carry a packet, and trace out from the sou
   for (let i = 1; i < heads.length; i++) assert.ok(heads[i] > heads[i - 1]);
   const tr = pathTrail(T0, T0 + PATH_MS / 2, n);
   assert.equal(tr[0][1], 0); assert.ok(tr.every(([c], i) => i === 0 || c < tr[0][0]), "the trail is behind the packet");
-  // links: drawn in when they appear (not when the hub starts), drawn out when they go
-  const A = createAlive();
-  observeLinks(A, [{ id: "x", from: "a", to: "b" }], T0);
-  assert.deepEqual(linkSpan(A.links.get("x"), T0, 6), { lo: 0, hi: 6, moving: false }, "there at start: whole");
-  observeLinks(A, [{ id: "x", from: "a", to: "b" }, { id: "y", from: "b", to: "c" }], T0 + 1000);
-  assert.equal(linkSpan(A.links.get("y"), T0 + 1000 + TRACE_MS / 2, 6).hi, 3);
-  observeLinks(A, [{ id: "y", from: "b", to: "c" }], T0 + 5000);
-  assert.equal(linkSpan(A.links.get("x"), T0 + 5000 + TRACE_MS / 2, 6).lo, 3);
-  observeLinks(A, [{ id: "y", from: "b", to: "c" }], T0 + 5000 + TRACE_MS);
-  assert.equal(A.links.has("x"), false);
 });
 
 test("a slow flow along active lines: from source to target, one cell per ambient tick", () => {
@@ -94,7 +81,7 @@ test("a slow flow along active lines: from source to target, one cell per ambien
   const ss = [{ id: "a", name: "a", mode: "claude", alive: true, status: "working", created: T0 - 3600_000, helpers: [{ id: "h", type: "x:builder", status: "running" }] }];
   const A = createAlive();
   observeSessions(A, ss, T0 - 9000);
-  const branch = (motion, now) => laneRows({ sessions: ss, motion, question: () => "", mapHits: [], alive: A, act: { lanes: {} } }, 120, 4, now)[1];
+  const branch = (motion, now) => missionRows({ sessions: ss, motion, question: () => "", mapHits: [], alive: A, act: { lanes: {} } }, 120, 6, now).find((r) => /builder/.test(r));
   const frames = new Set([0, 1, 2, 3, 4, 5].map((k) => branch("full", T0 + k * AMBIENT_MS)));
   assert.ok(frames.size > 1, "the band moves");
   assert.equal(new Set([0, 1, 2].map((k) => branch("reduced", T0 + k * AMBIENT_MS))).size, 1, "reduced: still");

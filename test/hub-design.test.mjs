@@ -82,13 +82,13 @@ test("the log collapses repeats; empty panels are one line with the action; toas
   assert.match(src("src/tui/app.mjs"), /const flash = \(text, ms = 3000\)/);
 });
 
-test("the live lanes: one row (and hit) per session; nothing moves when nothing works", () => {
+test("the live map: a card (and a hit) per working session; nothing moves when nothing works", () => {
   const now = Date.now();
   const cmd = { id: "c", mode: "axa", alive: true, status: "ready", name: "axa", cwd: "/tmp", created: now };
   const ss = (n, status = "ready") => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, mode: "claude", alive: true, status, name: `proj${i}`, cwd: `/tmp/p${i}`, created: now, doing: "editing" }));
   const ctx = (sessions) => ({ motion: "full", sessions: [cmd, ...sessions], act: null, selId: null, focusInput: false, input: "", nameOf: (s) => s.name, question: () => "", yesOpt: () => ({}), noOpt: () => ({}), waiting: null, waitingCount: 0, armed: false, order: [], chats: [], zone: "map", chatSel: 0, cmdStatus: null, mapHits: [], chatHits: [], apHits: [], cmdMsgs: [], cmdScroll: 0 });
   const few = ctx(ss(2, "working")), rows = controlRows(few, 160, 45).map(plain).join("\n");
-  assert.match(rows, /proj0 .*WORKING\s+editing/); assert.equal(few.mapHits.length, 3, "the commander and two sessions");
+  assert.match(rows, /proj0 .*WORKING[^\n]*\n[^\n]*editing/, "its header, what it's doing under it"); assert.equal(few.mapHits.length, 3, "the commander and two sessions");
   const many = ctx(ss(7, "working"));
   controlRows(many, 160, 45);
   assert.equal(many.mapHits.filter((h) => !h.agent).length, 8);

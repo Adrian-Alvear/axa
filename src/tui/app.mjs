@@ -21,7 +21,8 @@ import { usd } from "../core/usage.mjs";
 import { commentable } from "../core/diffcomments.mjs";
 import { LiveView } from "./live.mjs";
 import { agentDetail, agentName, axaStatusLine, controlRows, liveRows, msgText, selectedText } from "./control.mjs";
-import { laneRows, laneSessions, needTally } from "./lanes.mjs";
+import { laneSessions, needTally } from "./lanes.mjs";
+import { missionRows } from "./mission.mjs";
 import { NEEDS as WS_NEEDS, wsHit, compose, cycleFocus, messageBody, moveSel, neighbor, normWorkspace, paneBlock, paneHeader, paneParts, paneRects, placeRef, pruneTabs, removePane, saveWorkspace, selectable, sideWidth, sidebarLines, slimOrder, slimRows, slimWanted, sidebarRows, topLine, toggleZoom, addTab, closeTab } from "./workspace.mjs";
 import { AMBIENT_MS, FRAME_MS, createAlive, feedEvents, glyphSet } from "./alive.mjs";
 import { copyToClipboard, pasteFile, readClipboard } from "./clipboard.mjs";
@@ -706,7 +707,7 @@ export async function runTui() {
         // small: one calm row per session; zoomed or big enough: the full lanes
         const slim = slimWanted(c, zoomed);
         wsMapCtx = { motion: motionNow(), alive, glyphs, sessions: data.sessions, links: data.links, act, selId: wsMapSel, question, mapHits: [], slim };
-        body = slim ? slimRows(wsMapCtx, b.w, b.h) : laneRows(wsMapCtx, b.w, b.h);
+        body = slim ? slimRows(wsMapCtx, b.w, b.h) : missionRows(wsMapCtx, b.w, b.h);
         const ls = laneSessions(data.sessions, wsMapSel);
         header = paneHeader({ kind: "map", w: c.w, focused, zoomed, label: `${ls.sessions} session${ls.sessions === 1 ? "" : "s"}` });
       } else {

@@ -1,9 +1,8 @@
-// The live lanes' motion (docs/tasks/map-alive.md): packets, branches, breathing glyphs, shimmer, slides, sends,
-// colour blending with its fallback, and the reduced/off modes.
+// The map's motion (docs/tasks/map-alive.md): packets, branches, breathing glyphs, shimmer, sends, colour
+// blending with its fallback (drawn, with the reduced/off modes: mission.test.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { END_MS, FOLD_MS, REPORT_MS, RETURN_MS, FLASH_MS, GROW_MS, PACKET_MS, SEND_MS, SLIDE_MS, addPacket, branchBudget, branchView, breath, createAlive, doneFade, dotRow, feedEvents, flicker, flickerNext, glyphSet, heartbeat, observeSessions, packetAt, sendTarget, shimmer, slideKey, slideOrder, spinFrames, toolKind, typeIn, wave } from "../src/tui/alive.mjs";
-import { laneRows } from "../src/tui/lanes.mjs";
+import { END_MS, FOLD_MS, REPORT_MS, RETURN_MS, FLASH_MS, GROW_MS, PACKET_MS, addPacket, branchView, breath, createAlive, doneFade, feedEvents, flicker, flickerNext, glyphSet, heartbeat, observeSessions, packetAt, sendTarget, shimmer, spinFrames, toolKind, typeIn, wave } from "../src/tui/alive.mjs";
 import { mix, setTheme } from "../src/tui/draw.mjs";
 import { gw, graphemes, strWidth } from "../src/tui/width.mjs";
 
@@ -45,13 +44,6 @@ test("agent branches: grow, type in, steady; a finished one flashes ✓, folds b
   assert.ok(fold.run > 0 && fold.run < 10 && fold.chars === 0, "folding back");
   assert.equal(branchView(end, T0 + END_MS, 10).gone, true);
   assert.equal(branchView({ ...end, failed: true }, T0, 10).mark, "fail");
-  // rows: the selected lane gets all, the others up to 3; the biggest give up rows first
-  assert.deepEqual(branchBudget([5, 2, 6], 0, 99), [5, 2, 3]);
-  assert.deepEqual(branchBudget([5, 2, 6], 0, 8), [5, 1, 2]);
-  assert.deepEqual(branchBudget([5, 2, 6], 0, 3), [3, 0, 0]);
-  assert.deepEqual(branchBudget([1, 1], -1, 0), [0, 0]);
-  assert.deepEqual(branchBudget([0, 2, 2], 0, 1), [0, 0, 0], "one row for two lanes: neither (no lone branch)");
-  assert.deepEqual(branchBudget([2, 2, 2], 0, 3), [2, 0, 0], "the selected one keeps its own");
 });
 
 test("breathing glyphs: the ping-pong spinner, the needs-you wave, the stuck flicker, the done flash", () => {
@@ -89,25 +81,11 @@ test("colour: an RGB blend between theme roles, the nearer named colour without 
   setTheme("axa");
 });
 
-test("the strip: the commander's heartbeat, the dot of a send down the gutter", () => {
+test("the strip: the commander's heartbeat; where a send went", () => {
   assert.equal(heartbeat([null, 0, 3, 0, 0, 1, 2, 0]).map(([c]) => c).join(""), " ─╱╲─╱╲─");
   assert.equal(heartbeat([0, 1, 0], "ascii").map(([c]) => c).join(""), "-/\\");
   assert.deepEqual(sendTarget({ summary: '{"id":"s3","text":"go"}' }), { id: "s3" });
   assert.deepEqual(sendTarget({ summary: '{"project":"~/code/web","mode":"claude"}' }), { name: "web" });
-  const d = { start: T0 };
-  assert.equal(dotRow(d, T0, 0, 8), 0); assert.equal(dotRow(d, T0 + SEND_MS / 2, 0, 8), 4); assert.equal(dotRow(d, T0 + SEND_MS, 0, 8), null);
-});
-
-test("row slides: a lane changing group moves through the rows in between", () => {
-  const A = createAlive();
-  assert.deepEqual(slideOrder(A, ["axa", "a", "b", "c", "d"], T0), ["axa", "a", "b", "c", "d"]);
-  // d needs you now: it belongs at 1
-  const at = (dt) => slideOrder(A, ["axa", "d", "a", "b", "c"], T0 + dt);
-  assert.deepEqual(at(0), ["axa", "a", "b", "c", "d"], "it starts where it was");
-  const mid = at(SLIDE_MS / 2);
-  assert.ok(mid.indexOf("d") > 1 && mid.indexOf("d") < 4, `on its way: ${mid}`);
-  assert.deepEqual(at(SLIDE_MS), ["axa", "d", "a", "b", "c"], "and lands");
-  assert.equal(slideKey({ idx: 3, from: 3, start: 0 }, T0), 3);
 });
 
 test("events: the first poll primes, then new ones are played back in their rhythm (packets, pulses, sends)", () => {
@@ -136,38 +114,6 @@ test("sessions: new agents grow, finished ones fold, a new lane fades in, done f
   assert.equal(A.born.get("b"), T0 + 1000);
   observeSessions(A, [{ ...a, helpers: [] }], T0 + 1000 + END_MS + REPORT_MS + 1);
   assert.equal(A.agents.has("a:h1"), false, "folded and gone");
-});
-
-test("drawn: full motion flies packets and breathes; reduced keeps only colour; off keeps all still", () => {
-  const sessions = () => [{ ...S("cmd", "ready"), mode: "axa" }, S("a", "working", { doing: "npm test", helpers: [{ id: "h1", type: "x:builder", status: "running", doing: "Edit x" }] }), S("w", "waiting", { choices: { question: "ok?" } })];
-  const draw = (motion, now) => {
-    const A = createAlive();
-    observeSessions(A, sessions(), T0 - 5000);
-    slideOrder(A, ["cmd", "w", "a"], T0 - 5000);
-    feedEvents(A, [], T0 - 5000);
-    feedEvents(A, [{ ts: T0, terminal: "a", event: "PreToolUse", tool: "Bash" }, { ts: T0 + 1, terminal: "a", agent_id: "h1", event: "PreToolUse", tool: "Read" }], T0);
-    const ctx = { sessions: sessions(), selId: "a", motion, question: (c) => c.question, mapHits: [], alive: A, act: { lanes: { a: [T0 - 1000] } } };
-    return { rows: laneRows(ctx, 120, 10, now), ctx };
-  };
-  setTheme("axa");
-  const full = draw("full", T0 + 200);
-  const lane = plain(full.rows.find((r) => / a /.test(plain(r)) && /WORKING/.test(plain(r))));
-  assert.match(lane, /●/, "the step glides along the lane");
-  assert.match(plain(full.rows.find((r) => /builder/.test(plain(r)))), /[├╰][─•·]*●[─•·]*/, "and the agent's along its branch");
-  assert.equal(full.ctx.anim, true);
-  const reduced = draw("reduced", T0 + 200);
-  assert.doesNotMatch(reduced.rows.map(plain).join("\n"), /[●•]/, "reduced: no packets");
-  assert.match(reduced.rows.map(plain).join("\n"), / ✻ builder/, "a still glyph");
-  assert.equal(reduced.ctx.anim, true, "but the needs-you pulse and the strip still change colour");
-  const off = draw("off", T0 + 200);
-  assert.doesNotMatch(off.rows.map(plain).join("\n"), /[●•]/);
-  assert.equal(off.ctx.next, null, "off: nothing to redraw for");
-  assert.deepEqual(draw("off", T0 + 900).rows, off.rows, "and later frames are the same");
-  // still when idle: no motion state changes, nothing working
-  const idle = { sessions: [S("d", "done")], motion: "full", mapHits: [], alive: createAlive() };
-  laneRows(idle, 100, 4, T0);
-  laneRows(idle, 100, 4, T0 + 5000);
-  assert.equal(idle.ctx?.anim ?? idle.anim, false);
 });
 
 test("width: the fast path agrees with the grapheme path for every character it takes", () => {

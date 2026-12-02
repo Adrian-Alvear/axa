@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jsonFields, readableStep, stepText } from "../src/core/steptext.mjs";
-import { laneRows } from "../src/tui/lanes.mjs";
+import { missionRows } from "../src/tui/mission.mjs";
 
 const plain = (s) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
 const names = { "s0-r275": "reviewer" }, nameOf = (id) => names[id] || "";
@@ -31,7 +31,7 @@ test("a lane shows the readable step, never JSON or an id (the api lane's design
   const T0 = 1_800_000_000_000;
   const helpers = [{ id: "s0-r275", type: "review:reviewer", status: "running" }, { id: "s0-r276", type: "review:design", status: "running", doing: 'SendMessage · {"to":"s0-r275","message":"check the login form too"}' }];
   const api = { id: "s0", name: "api", mode: "claude", alive: true, status: "working", created: T0 - 3600_000, doing: 'SendMessage · {"to":"s0-r999","message":"over to you"}', helpers };
-  const rows = laneRows({ sessions: [api], selId: "s0", motion: "off", question: () => "", mapHits: [] }, 160, 6, T0).map(plain).join("\n");
+  const rows = missionRows({ sessions: [api], selId: "s0", motion: "off", question: () => "", mapHits: [] }, 160, 10, T0).map(plain).join("\n");
   assert.match(rows, /design {2}→ reviewer: check the login form too/);
   assert.match(rows, /→ agent: over to you/);
   assert.doesNotMatch(rows, /[{}"]|s0-r\d/);

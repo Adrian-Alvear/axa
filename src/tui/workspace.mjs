@@ -343,7 +343,7 @@ export const slimOrder = (sessions, selId) => laneSessions(sessions, selId).lane
   .map(([s]) => s);
 const pad = (t, n) => t + " ".repeat(Math.max(0, n - width(t)));
 const phase = (id) => { let h = 7; for (const c of String(id)) h = Math.imul(h ^ c.charCodeAt(0), 2654435761); return (h >>> 0) % 4000; };
-// ctx as laneRows' (sessions, selId, motion, glyphs, question, mapHits) -> rows exactly `cols` wide; fills
+// ctx as missionRows' (sessions, selId, motion, glyphs, question, mapHits) -> rows exactly `cols` wide; fills
 // ctx.mapHits (one per row) and ctx.next (ms until the next frame differs, null = still)
 export function slimRows(ctx, cols, rows, now = Date.now()) {
   const order = slimOrder(ctx.sessions || [], ctx.selId), hidden = laneSessions(ctx.sessions || [], ctx.selId).hidden;
