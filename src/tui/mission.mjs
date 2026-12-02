@@ -169,6 +169,8 @@ function stepsBySession(events) {
   }
   return out;
 }
+// one UTF-16 unit, one column, no combining marks (the ranges width.mjs's fast path trusts)
+const ONE_COL = /^[\x20-\x7e\xa0-˿‐-‧‰- ←-⏿─-➿]*$/;
 // A grid of cells [char, role] the size of the panel ("" after a wide character); rows of segments at the end
 function canvas(cols, rows) {
   const ch = Array.from({ length: rows }, () => Array(cols).fill(" ")), ro = Array.from({ length: rows }, () => Array(cols).fill(""));
@@ -176,6 +178,13 @@ function canvas(cols, rows) {
   return {
     put(y, x, text, role, maxW = cols - x) {
       if (y < 0 || y >= rows || x < 0) return 0;
+      text = String(text ?? "");
+      // (plain one-column text, the usual case: no grapheme splitting)
+      if (ONE_COL.test(text)) {
+        const n = Math.min(text.length, maxW, cols - x);
+        for (let i = 0; i < n; i++) { ch[y][x + i] = text[i]; ro[y][x + i] = role; }
+        return Math.max(0, n);
+      }
       let w = 0;
       for (const g of graphemes(String(text ?? ""))) {
         const n = gw(g);
@@ -250,9 +259,16 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
     const inc = linksShown.filter((k) => k.to === s.id && !k.fired && nameById.has(k.from)).map((k) => `⇠ ${nameById.get(k.from)}`);
     const git = s.git && (s.git.files || s.git.ahead) ? clean(gitText(s.git)) : "";
     const meta = [fan >= 2 ? `${G.fan} ${fan} in parallel` : agents.length ? `+${agents.length} agent${agents.length > 1 ? "s" : ""}` : "", ...out, ...inc, git].filter(Boolean).join(" · ");
-    const own = (steps.get(s.id) || []).map((e) => ({ at: e.ts, text: stepLabel(e, agentNamer(s)) })).filter((x) => x.text);
+    // (the same step over and over reads once, with how many times: "Edit · src/app.mjs ×6")
+    const own = [];
+    for (const e of steps.get(s.id) || []) {
+      const text = stepLabel(e, agentNamer(s));
+      if (!text) continue;
+      if (own.at(-1)?.base === text) own.at(-1).n++; else own.push({ at: e.ts, base: text, n: 1 });
+    }
+    for (const o of own) o.text = o.n > 1 ? `${o.base} ×${o.n}` : o.base;
     const doing = laneDoing(s, ctx.question);
-    const recent = (own[0]?.text === doing ? own.slice(1) : own).slice(0, 8);
+    const recent = (own[0]?.base === doing ? own.slice(1) : own).slice(0, 8);
     return { s, doing, word: laneWord(s), time: laneTime(s, now), branches, meta, recent };
   });
   // the branches each card would show (sub-agents under their parent, one level deeper)
@@ -473,7 +489,7 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
   if (idleHidden && !P.shelf.rows.length) { const y = P.feed ? P.feed.y - 1 : P.bottom; if (y < rows) C.put(y, 4, `${idleHidden} idle hidden · Sessions tab`, "dim"); }
   // ---------- the rows left: the latest activity ----------
   if (P.feed && work.length) {
-    const { y, h } = P.feed, evs = (ctx.act?.events || []).filter((e) => e.terminal && nameById.has(e.terminal) && ["PreToolUse", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit", "ChainFired", "Review", "VerifyGate"].includes(e.event)).slice(-(h - 1)).reverse();
+    const { y, h } = P.feed, evs = (ctx.act?.events || []).filter((e) => e.terminal && nameById.has(e.terminal) && ["PreToolUse", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit", "ChainFired", "Review", "VerifyGate"].includes(e.event)).sort((a, b) => b.ts - a.ts).slice(0, h - 1);
     C.put(y, 1, "recent", "frame");
     const rule = Math.max(0, cols - 10);
     C.put(y, 8, G.run.repeat(rule), "frame");

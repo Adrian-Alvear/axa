@@ -108,6 +108,11 @@ test("drawn: few sessions fill the panel (idle rows and the latest activity); ma
   assert.ok(empty <= 2, `quiet: ${empty} empty rows\n${q.join("\n")}`);
   assert.match(q.join("\n"), /recent ─+/);
   assert.match(q.join("\n"), /·\s+\d+[smh] Read · f\d+\.mjs/, "the working card's own recent steps");
+  // the same step again and again reads once, with a count; the feed is newest first
+  const again = Array.from({ length: 6 }, (_, i) => ({ ts: T0 - (10 - i) * 10_000, terminal: "api", event: "PreToolUse", tool: "Edit", summary: "src/app.mjs" }));
+  const r = draw(quiet, 97, 24, T0, { act: { lanes: {}, events: [...again, { ts: T0 - 3600_000, terminal: "docs", event: "Stop", message: "old" }] } }).rows.join("\n");
+  assert.match(r, /Edit · src\/app\.mjs ×6/);
+  assert.ok(r.indexOf("finished: old") > r.lastIndexOf("Edit · src/app.mjs"), "older below newer");
   const many = [cmd(), ...Array.from({ length: 10 }, (_, i) => S(`w${i}`, "working", { doing: "x" })), ...Array.from({ length: 12 }, (_, i) => S(`d${i}`, "done"))];
   const m = draw(many, 60, 16).rows.join("\n");
   assert.match(m, /╰─ idle {2}✓ d0 3m {2}✓ d1 3m/, "idle ones packed as chips");
