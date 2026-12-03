@@ -25,6 +25,7 @@ import { laneSessions, needTally } from "./lanes.mjs";
 import { missionRows } from "./mission.mjs";
 import { NEEDS as WS_NEEDS, wsHit, compose, cycleFocus, messageBody, moveSel, neighbor, normWorkspace, paneBlock, paneHeader, paneParts, paneRects, placeRef, pruneTabs, removePane, saveWorkspace, selectable, sideWidth, sidebarLines, slimOrder, slimRows, slimWanted, sidebarRows, topLine, toggleZoom, addTab, closeTab } from "./workspace.mjs";
 import { AMBIENT_MS, FRAME_MS, createAlive, feedEvents, glyphSet } from "./alive.mjs";
+import { createVoice, feedSpeech, feedTokens, tokensOf } from "./voiceline.mjs";
 import { copyToClipboard, pasteFile, readClipboard } from "./clipboard.mjs";
 import { hintKey, hitAt, makeArm, overlayHit, segSpans } from "./mouse.mjs";
 
@@ -216,6 +217,7 @@ export async function runTui() {
   const filter = { control: "", sessions: "", chats: "", agents: "", projects: "", workspace: "" };
   // what the live lanes have seen (alive.mjs): new events fly as packets, agents grow and fold, lanes slide
   const alive = createAlive(), glyphs = glyphSet();
+  const voice = createVoice(); // AXA talking: its voice speaking, or the commander writing a reply (voiceline.mjs)
   let act = null, ctlSel = null, focusInput = false, cmdInput = ""; // Control: activity, selected session, the commander box
   let cmdMsgs = [], cmdChat = null, cmdScroll = 0; // the commander's conversation, and how far you've scrolled it back
   // a drag over the commander's text: { startRow, startCol, endRow, endCol, scroll, dragged, done } (screen rows/cols)
@@ -400,7 +402,10 @@ export async function runTui() {
     const c = commander();
     if (!c) return { mode: "", activity: "", lines: [] };
     if (statusCache.id === c.id && Date.now() - statusCache.at < 2000) return statusCache.st; // (read every 2 s: each read starts a process)
-    capture(`status:${c.id}`, c.id, (txt) => { statusCache = txt != null ? { at: Date.now(), id: c.id, st: parseStatus(txt) } : { ...statusCache, at: Date.now() }; });
+    capture(`status:${c.id}`, c.id, (txt) => {
+      statusCache = txt != null ? { at: Date.now(), id: c.id, st: parseStatus(txt) } : { ...statusCache, at: Date.now() };
+      if (txt != null) feedTokens(voice, tokensOf(statusCache.st.activity), Date.now()); // its reply's tokens rising: it's writing
+    });
     return statusCache.id === c.id ? statusCache.st : { mode: "", activity: "", lines: [] };
   }
   function parseStatus(text) {
@@ -625,7 +630,7 @@ export async function runTui() {
     if (panel === "control") {
       if (W < 100 || h < 20) return [...listRows("sessions", 1, y0, W, h - 1), line([[" widen the window (100×26 or more) for the full control view", "dim"]], W)];
       const w = waitingOthers();
-      ctl = { motion: motionNow(), alive, glyphs, sessions: data.sessions, links: data.links, act, selId: ctlSelected()?.id, focusInput, input: cmdInput, nameOf, question, yesOpt, noOpt, waiting: w[0], waitingCount: w.length, armed: !!w[0] && approveArm.armed(armKey(w[0])), apHits: [], order: ctlOrder(), chats: data.chats, zone, chatSel, agentSel: ctlAgent, cmdStatus: commanderStatus(), mapHits: [], chatHits: [], y0, L: Math.round(W * 0.62), cmdMsgs: withNotices(cmdMsgs), cmdScroll, cmdSel: cmdSel?.dragged && cmdSel.scroll === cmdScroll ? cmdSel : null };
+      ctl = { motion: motionNow(), alive, voice, glyphs, sessions: data.sessions, links: data.links, act, selId: ctlSelected()?.id, focusInput, input: cmdInput, nameOf, question, yesOpt, noOpt, waiting: w[0], waitingCount: w.length, armed: !!w[0] && approveArm.armed(armKey(w[0])), apHits: [], order: ctlOrder(), chats: data.chats, zone, chatSel, agentSel: ctlAgent, cmdStatus: commanderStatus(), mapHits: [], chatHits: [], y0, L: Math.round(W * 0.62), cmdMsgs: withNotices(cmdMsgs), cmdScroll, cmdSel: cmdSel?.dragged && cmdSel.scroll === cmdScroll ? cmdSel : null };
       const rowsOut = controlRows(ctl, W, h - 1);
       cmdScroll = ctl.cmdScroll;
       if (cmdSel && cmdSel.scroll !== cmdScroll) cmdSel = null; // the conversation scrolled: the selection goes
@@ -706,7 +711,7 @@ export async function runTui() {
       if (p.kind === "map") {
         // small: one calm row per session; zoomed or big enough: the full lanes
         const slim = slimWanted(c, zoomed);
-        wsMapCtx = { motion: motionNow(), alive, glyphs, sessions: data.sessions, links: data.links, act, selId: wsMapSel, question, mapHits: [], slim };
+        wsMapCtx = { motion: motionNow(), alive, voice, glyphs, sessions: data.sessions, links: data.links, act, selId: wsMapSel, question, mapHits: [], slim };
         body = slim ? slimRows(wsMapCtx, b.w, b.h) : missionRows(wsMapCtx, b.w, b.h);
         const ls = laneSessions(data.sessions, wsMapSel);
         header = paneHeader({ kind: "map", w: c.w, focused, zoomed, label: `${ls.sessions} session${ls.sessions === 1 ? "" : "s"}` });
@@ -1956,7 +1961,7 @@ export async function runTui() {
     } catch {}
   };
   setInterval(() => { if (screen === "hub" && PANELS[focus] === "control") pollCommander(); }, 1500);
-  const pollActivity = () => call("/api/activity?minutes=60&limit=80").then((a) => { act = a; feedEvents(alive, a?.events, Date.now()); schedule(); }, () => {});
+  const pollActivity = () => call("/api/activity?minutes=60&limit=80").then((a) => { act = a; feedEvents(alive, a?.events, Date.now()); feedSpeech(voice, a?.events, Date.now()); schedule(); }, () => {});
   pollActivity();
   setInterval(() => { if (screen === "hub" && (PANELS[focus] === "control" || wsHasMap())) pollActivity(); }, 2000);
   // Control's one animation clock: 20 fps while something on the lanes travels, 10 while only the ambient motion

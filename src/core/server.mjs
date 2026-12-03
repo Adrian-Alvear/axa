@@ -8,7 +8,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { expand, files, inHome, pluginRoot, port, srcDir } from "../paths.mjs";
-import { activity, historyLines, logEvent, onChatSeen, onCommanderReply, onLine, runsSince, startTail, statusOf } from "./events.mjs";
+import { activity, historyLines, logEvent, onChatSeen, speechEvent, onCommanderReply, onLine, runsSince, startTail, statusOf } from "./events.mjs";
 import * as V from "./voice.mjs";
 import * as S from "./sessions.mjs";
 import { addLink, listLinks, removeLink, startSupervisor } from "./supervisor.mjs";
@@ -98,8 +98,12 @@ const narrator = createNarrator({
     const name = vs.perProject && vs.engine === "kokoro" && one ? voiceFor(one, vs.name || DEFAULT_VOICE, VOICES) : undefined;
     // the sentences actually heard: after a preemption the narrator says only the rest
     const chunks = V.chunkText(text, V.CHUNK, V.FIRST_CHUNK); let heard = 0;
-    try { await V.speak(text, { between: shouldYield, onStart: ttfa(items), intro: tone ? earconFile(tone) : null, onHeard: (i) => { heard = Math.max(heard, i + 1); }, ...(name ? { name } : {}) }); }
-    finally { if (!V.speaking()) voiceNow = null; }
+    // the hub's voice line: AxaSpeech start when the first sound plays, end when it's over
+    const cmdId = S.listSessions().find((t) => t.mode === "axa" && t.alive)?.id;
+    let started = false;
+    const first = ttfa(items), onStart = (k) => { first(k); if (k === "sound" && !started) { started = true; logEvent(speechEvent("start", text, cmdId)); } };
+    try { await V.speak(text, { between: shouldYield, onStart, intro: tone ? earconFile(tone) : null, onHeard: (i) => { heard = Math.max(heard, i + 1); }, ...(name ? { name } : {}) }); }
+    finally { if (!V.speaking()) voiceNow = null; if (started) logEvent(speechEvent("end", text, cmdId)); }
     return { heard: chunks.slice(0, heard).join(" ") };
   },
   earcon: (name) => V.playEarcon(name),

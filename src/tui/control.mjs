@@ -4,6 +4,8 @@
 import { areaChart } from "./canvas.mjs";
 import { laneSessions, needTally, needText } from "./lanes.mjs";
 import { missionRows } from "./mission.mjs";
+import { mergeCells } from "./alive.mjs";
+import { talkState, voiceCells } from "./voiceline.mjs";
 import { sliceAnsi } from "./ansi.mjs";
 import { I, ago, chipOf, clean, cut, fitFirst, fmtTok, line, paint, plural, setMotion, sgrOf, spinner, width } from "./draw.mjs";
 import { segSpans } from "./mouse.mjs";
@@ -384,7 +386,9 @@ export function controlRows(ctx, W, B) {
   // up to 2 of Claude's footer lines; when only one fits, the mode line (⏵⏵ / ⏸) wins over a custom statusLine
   const nStat = chH >= 14 ? 2 : chH >= 12 ? 1 : 0, modeLine = cst.lines.find((l) => /⏵⏵|⏸/.test(l));
   const statRows = (nStat === 1 && modeLine ? [modeLine] : cst.lines.slice(0, nStat)).map(mirror);
-  cb.push(line([["  ", ""], [`${I.axa} AXA`, "title"], [cmd?.status === "working" && cmd.doing ? `   ${spinner()} ${clean(cmd.doing)}` : "", "work"]], iw, [cmd ? chipOf(cmd) : [" OFF ", "chipOff"]]));
+  // its voice line (voiceline.mjs) beside its chip, when the panel is wide enough
+  const vline = cmd && ctx.voice && iw >= 44 ? mergeCells(voiceCells(12, talkState(ctx.voice, Date.now()), Date.now(), ctx.motion || "full")) : [];
+  cb.push(line([["  ", ""], [`${I.axa} AXA`, "title"], [cmd?.status === "working" && cmd.doing ? `   ${spinner()} ${clean(cmd.doing)}` : "", "work"]], iw, [...vline, vline.length ? [" ", ""] : ["", ""], cmd ? chipOf(cmd) : [" OFF ", "chipOff"]]));
   const convo = [];
   const msgs = ctx.cmdMsgs || [];
   if (!cmd && !msgs.length) convo.push(["Offline. Type below (or press a) to start it.", "dim"]);

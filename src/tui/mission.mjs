@@ -23,6 +23,7 @@ import { I, clean, cut, gitText, look, mix, paint, sgrOf, width } from "./draw.m
 import { graphemes, gw } from "./width.mjs";
 import { readableStep } from "../core/steptext.mjs";
 import { AMBIENT_MS, ARC_MS, DONE_MS, FADE_MS, FLASH_MS, FRAME_MS, GLYPHS, HOP_MS, KIND_ROLE, PACKET_CAP, PULSE_MS, REPORT_MS, SEND_MS, branchView, breath, doingSince, doneFade, fanSize, flicker, flickerNext, flowBand, gateText, gateView, heartbeat, observeSessions, pathTrail, pathView, pending, reportLine, shimmer, spinFrames, trailCells, treeOrder, typeIn, wave } from "./alive.mjs";
+import { moving, talkState, voiceCells } from "./voiceline.mjs";
 import { LINK_SHOW_MS, laneDoing, laneSessions, laneTime, laneWord, runningAgents, stripBuckets, stripCells } from "./lanes.mjs";
 
 const NEEDS = ["waiting", "needs_trust"], TROUBLE = ["stuck", "failed", "limited"], BUSY = ["working", "starting"];
@@ -315,6 +316,13 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
     const bx = cols - beat.length - 2;
     beat.forEach(([c, r], i) => C.put(0, bx + i, c, r));
     C.put(0, bx + beat.length, G.head, "frame");
+    // AXA's voice line: moves while it talks (its voice speaking, or writing a reply), flat and dim otherwise
+    if (ctx.voice && bx - hx > 30) {
+      const st = talkState(ctx.voice, now), vn = Math.max(12, Math.min(20, Math.floor(cols / 7)));
+      voiceCells(vn, st, now, motion).forEach(([c, r], i) => C.put(0, hx + 2 + i, c, r));
+      hx += vn + 2;
+      if (moving(st, now, motion)) wake();
+    }
     const doing = cmd.status === "working" ? laneDoing(cmd, ctx.question) : "";
     if (doing) C.put(0, hx + 2, doing, "text", Math.max(0, bx - hx - 4));
     hits.push({ row0: 0, row1: 0, col0: 0, col1: cols - 1, id: cmd.id });

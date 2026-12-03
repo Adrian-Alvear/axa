@@ -116,7 +116,8 @@ test("the daemon: template lines, the summary prefetched at Stop, the reply's fi
   assert.match(s, /text: cap\(V\.toSpeech\(safe\(lineFor\(n\)\), \{ more: false \}\)\)/);
   assert.match(s, /e\.event === "Stop" && e\.role === "commander"[^\n]*prefetchSummary\(safe\(e\.message\)\)/);
   assert.match(s, /const f = firstLine\(md\), gen = \+\+voiceGen;\n\s*narrator\.add\(\{ \.\.\.item, text: f\.text/);
-  assert.match(s, /onStart: ttfa\(items\), intro: tone \? earconFile\(tone\) : null/);
+  assert.match(s, /const first = ttfa\(items\), onStart = \(k\) => \{ first\(k\);/, "time to first audio, still logged");
+  assert.match(s, /onStart, intro: tone \? earconFile\(tone\) : null/);
   assert.match(s, /voice: first \$\{k\} \$\{Date\.now\(\) - t0\} ms after the event/);
   assert.match(src("src/core/voice.mjs"), /earcons: cfg\.voiceEarcons !== "off"/);
 });

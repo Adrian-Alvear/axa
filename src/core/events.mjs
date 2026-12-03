@@ -55,9 +55,13 @@ let onReply = () => {};
 export const onCommanderReply = (fn) => (onReply = fn);
 const GATE_WAIT_MS = 1500; // the verify gate's event can land just after Stop and send it back to work
 
+// AXA's voice speaking (the hub's voice line moves while it does): "start" when the first audio plays, "end" when
+// it's done; on the commander's terminal, with how many characters it says
+export const speechEvent = (state, text, terminal) => ({ event: "AxaSpeech", terminal: terminal || "axa", role: "console", state, ...(state === "start" ? { chars: String(text || "").length } : {}) });
+
 // ---------- recent activity: the last events (for the hub's log) and events per minute (its chart) ----------
 const recent = []; // compact copies of the latest events
-const KEEP = ["ts", "event", "terminal", "role", "tool", "summary", "skill", "agent_id", "agent_type", "subagent_type", "decision", "reason", "answer", "from", "to", "items", "verdict", "raw_verdict", "findings", "round"];
+const KEEP = ["ts", "event", "terminal", "role", "tool", "summary", "skill", "agent_id", "agent_type", "subagent_type", "decision", "reason", "answer", "from", "to", "items", "verdict", "raw_verdict", "findings", "round", "state", "chars"];
 function remember(e) {
   const c = {};
   for (const k of KEEP) if (e[k] !== undefined) c[k] = typeof e[k] === "string" ? clip(e[k], 160) : e[k];
