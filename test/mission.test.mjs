@@ -204,3 +204,37 @@ test("gates and words: ◫ while a gate runs; steps read as words; the commander
   const hub = draw([cmd({ status: "working", created: T0 - 3600_000 }), S("a", "working")], 97, 8, T0, { act: { lanes: { cmd: [T0 - 30_000] }, events: [] } }).rows[0];
   assert.match(hub, /[╱╲]─*▏ $/, "the heartbeat at the right");
 });
+
+test("AXA's own agents: a card of its own while they run (or just finished), with the same motion, and in the feed", () => {
+  const helpers = [H("x1", "general-purpose", { doing: "Grep · TODO" }), H("x2", "axa:reviewer", { doing: "Read · README.md" })];
+  const quietCmd = cmd(), busyCmd = cmd({ helpers });
+  const others = [S("api", "working", { doing: "npm test" })];
+  // no agents: no AXA card (it's the head of the map already)
+  assert.doesNotMatch(draw([quietCmd, ...others], 97, 16).rows.slice(1).join("\n"), /─. AXA /);
+  const events = [{ ts: T0 - 20_000, terminal: "cmd", event: "PreToolUse", tool: "Agent", subagent_type: "general-purpose", summary: "Audit axa repo" },
+    { ts: T0 - 10_000, terminal: "cmd", event: "PreToolUse", tool: "Grep", agent_id: "x1", summary: "TODO" }];
+  const { rows, ctx } = draw([busyCmd, ...others], 97, 22, T0, { act: { lanes: {}, events } });
+  const all = rows.join("\n");
+  assert.match(all, /[├╰]─. AXA +.*standing by/, "AXA's card, first");
+  assert.ok(all.indexOf(" AXA ", 10) < all.indexOf("api"));
+  assert.match(all, /its agents at work/);
+  assert.match(all, /[├╰]─+ \S general-purpose {2}Grep · TODO/);
+  assert.match(all, /[├╰]─+ \S reviewer {2}Read · README\.md/);
+  assert.ok(ctx.mapHits.some((h) => h.id === "cmd" && h.agent === "x2"), "each clickable");
+  assert.match(all, /AXA +started general-purpose: Audit axa repo/, "the feed says it");
+  assert.match(all, /AXA › general-purpose Grep · TODO/);
+  // the motion: a new one grows (staggered), a step flies along its line, a finished one reports back and folds
+  const A = primed([busyCmd, ...others]);
+  const more = cmd({ helpers: [...helpers, H("x3", "Explore", { start: T0 })] });
+  observeSessions(A, [more, ...others], T0);
+  assert.equal(A.agents.get("cmd:x3").born, T0, "it grows from now");
+  feedEvents(A, [{ ts: T0, terminal: "cmd", agent_id: "x1", event: "PreToolUse", tool: "Read" }], T0);
+  assert.match(draw([more, ...others], 97, 22, T0 + 300, { alive: A }).rows.find((r) => /general-purpose/.test(r)), /[├╰][─•·]*●/);
+  const fin = cmd({ helpers: [{ ...helpers[0], status: "done", report: "3 TODOs left" }, helpers[1], H("x3", "Explore", { start: T0 })] });
+  observeSessions(A, [fin, ...others], T0 + 2000);
+  assert.match(draw([fin, ...others], 97, 22, T0 + 2100, { alive: A }).rows.join("\n"), /← general-purpose: done · 3 TODOs left/);
+  // all of them done and folded: the card goes
+  const none = cmd({ helpers: helpers.map((h) => ({ ...h, status: "done" })) });
+  observeSessions(A, [none, ...others], T0 + 3000);
+  assert.doesNotMatch(draw([none, ...others], 97, 22, T0 + 3000 + END_MS + REPORT_MS + 100, { alive: A }).rows.slice(1).join("\n"), /─. AXA /);
+});

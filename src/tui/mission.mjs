@@ -150,6 +150,7 @@ const stillView = (b, now, full, color) => (b.ended ? (color && now - b.ended < 
 const fans = new WeakMap();
 const fanOf = (hs) => { if (!hs) return 0; let n = fans.get(hs); if (n == null) fans.set(hs, (n = fanSize(hs))); return n; };
 const short = (t) => String(t || "").split(":").pop();
+const nameOf = (s) => (s.mode === "axa" ? "AXA" : clean(s.name));
 const agentNamer = (s) => (id) => short((s.helpers || []).find((h) => h.id === id)?.type);
 const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`; };
 // a step as the log has it -> words ("send to session (axa terminals)", "Edit · src/app.tsx", "→ reviewer: …")
@@ -157,6 +158,8 @@ export function stepLabel(e, nameOf) {
   const m = /^mcp__(?:plugin_)?(.+?)__(.+)$/.exec(e.tool || "");
   if (m) return `${m[2].replace(/_/g, " ")} (${m[1].replace(/_/g, " ")})`;
   if (e.skill) return `skill ${e.skill}`;
+  // starting an agent: "started general-purpose: Audit axa repo"
+  if (/^(Agent|Task)$/.test(e.tool || "")) return `started ${short(e.subagent_type) || "an agent"}${e.summary ? `: ${clean(e.summary)}` : ""}`;
   return readableStep(clean([e.tool, e.summary].filter(Boolean).join(" · ")), nameOf);
 }
 // each session's own recent steps (newest first), from the activity poll's events
@@ -252,11 +255,14 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
     done();
     return C.rows();
   }
-  const cardSessions = work.filter((s) => !isIdle(s, ctx.selId)), chipSessions = work.filter((s) => isIdle(s, ctx.selId));
+  // AXA's own agents (it runs helpers too, often several in the background): while any run, or just finished,
+  // the commander gets a card of its own, first, where they grow, work, report back and fold like any session's
+  const cmdAgents = !!cmd && ((cmd.helpers || []).some((h) => h.status === "running") || (!!A && [...A.agents.values()].some((b) => b.sid === cmd.id)));
+  const cardSessions = [...(cmdAgents ? [cmd] : []), ...work.filter((s) => !isIdle(s, ctx.selId))], chipSessions = work.filter((s) => isIdle(s, ctx.selId));
   const steps = stepsOf(ctx.act?.events);
   const times = ctx.act?.lanes || {};
   const linksShown = (ctx.links || []).filter((k) => !k.failed && !(k.fired && now - k.fired > LINK_SHOW_MS));
-  const nameById = new Map(work.map((s) => [s.id, clean(s.name)]));
+  const nameById = new Map(work.map((s) => [s.id, nameOf(s)])), feedIds = new Set([...nameById.keys(), ...(cmdAgents ? [cmd.id] : [])]);
   // the agents by session, and each session's latest report-back
   const bySid = new Map(), reports = new Map();
   if (A) for (const b of A.agents.values()) {
@@ -284,14 +290,14 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
       if (own.at(-1)?.base === text) own.at(-1).n++; else own.push({ at: e.ts, base: text, n: 1 });
     }
     for (const o of own) o.text = o.n > 1 ? `${o.base} ×${o.n}` : o.base;
-    const doing = laneDoing(s, ctx.question);
+    const doing = laneDoing(s, ctx.question) || (s.mode === "axa" ? "its agents at work" : "");
     const recent = (own[0]?.base === doing ? own.slice(1) : own).slice(0, 8);
     const v = { doing, word: laneWord(s), meta, recent };
     said.set(s, { events: ctx.act?.events, links: ctx.links, set, v });
     return { s, branches, time: laneTime(s, now), ...v };
   });
   // the branches each card would show (sub-agents under their parent, one level deeper)
-  const nameW = Math.min(16, Math.max(5, ...work.map((s) => width(clean(s.name)))));
+  const nameW = Math.min(16, Math.max(5, ...cardSessions.map((s) => width(nameOf(s))), ...work.map((s) => width(clean(s.name)))));
   const colW0 = cardSessions.length ? Math.floor((cols - 1) / Math.max(1, Math.min(MAX_COLS, cardSessions.length, Math.floor((cols - 1) / CARD_MIN_W)))) : cols - 1;
   const B = Math.max(4, Math.min(nameW + 1, colW0 - 24)); // a branch's run
   const runOf = (depth) => Math.max(1, B - 1 - 2 * Math.min(depth, 3));
@@ -378,7 +384,7 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
       const born = A?.born.get(s.id);
       const nRole = color && born != null && now - born < FADE_MS ? (wake(), mix("frame", "head", (now - born) / FADE_MS)) : "head";
       const nw = Math.min(nameW, Math.max(4, cw - 30));
-      C.put(pc.y, sx + 4, cut(clean(s.name), nw), nRole);
+      C.put(pc.y, sx + 4, cut(nameOf(s), nw), s.mode === "axa" ? "title" : nRole);
       const tW = width(x.time), sw = Math.max(0, Math.min(14, cw - nw - width(x.word) - tW - 10));
       let cx = sx + 5 + nw;
       if (sw >= 4) {
@@ -514,23 +520,24 @@ export function missionRows(ctx, cols, rows, now = Date.now()) {
   }
   if (idleHidden && !P.shelf.rows.length) { const y = P.feed ? P.feed.y - 1 : P.bottom; if (y < rows) C.put(y, 4, `${idleHidden} idle hidden · Sessions tab`, "dim"); }
   // ---------- the rows left: the latest activity ----------
-  if (P.feed && work.length) {
-    const { y, h } = P.feed, evs = (ctx.act?.events || []).filter((e) => e.terminal && nameById.has(e.terminal) && ["PreToolUse", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit", "ChainFired", "Review", "VerifyGate"].includes(e.event)).sort((a, b) => b.ts - a.ts).slice(0, h - 1);
+  if (P.feed && (work.length || cmdAgents)) {
+    const { y, h } = P.feed, evs = (ctx.act?.events || []).filter((e) => e.terminal && feedIds.has(e.terminal) && ["PreToolUse", "Stop", "SubagentStop", "UserPromptSubmit", "ChainFired", "Review", "VerifyGate"].includes(e.event)).sort((a, b) => b.ts - a.ts).slice(0, h - 1);
     C.put(y, 1, "recent", "frame");
     const rule = Math.max(0, cols - 10);
     C.put(y, 8, G.run.repeat(rule), "frame");
-    const ownerOf = (e) => { const s = work.find((t) => t.id === e.terminal); return e.agent_id ? `${clean(s.name)} › ${agentNamer(s)(e.agent_id) || "agent"}` : clean(s.name); };
+    const who = (id) => (cmd && id === cmd.id ? cmd : work.find((t) => t.id === id));
+    const ownerOf = (e) => { const s = who(e.terminal); return e.agent_id ? `${nameOf(s)} › ${agentNamer(s)(e.agent_id) || "agent"}` : nameOf(s); };
     const what = (e, s) => e.event === "PreToolUse" ? stepLabel(e, agentNamer(s)) : e.event === "Stop" ? `finished${e.message ? `: ${clean(e.message)}` : ""}` : e.event === "SubagentStart" ? `started ${short(e.agent_type) || "an agent"}` : e.event === "SubagentStop" ? "agent finished" : e.event === "UserPromptSubmit" ? "got a new instruction" : e.event === "ChainFired" ? `link from ${clean(e.from)}` : e.event === "Review" ? `review: ${e.verdict}` : "verify gate: checking its work";
     const ow = Math.min(28, Math.max(8, ...evs.map((e) => width(ownerOf(e)))));
     evs.forEach((e, i) => {
-      const s = work.find((t) => t.id === e.terminal);
+      const s = who(e.terminal);
       C.put(y + 1 + i, 1, ago(now - e.ts).padStart(4), "frame");
       C.put(y + 1 + i, 7, cut(ownerOf(e), ow), "text");
       C.put(y + 1 + i, 8 + ow, what(e, s), "dim", cols - 9 - ow);
     });
     if (!evs.length) C.put(y + 1, 7, "nothing yet", "dim");
   }
-  if (!work.length) C.put(1, 4, ["No sessions yet · N starts one · : talk to AXA", "No sessions yet · N starts one", "N: new session"].find((t) => width(t) + 5 <= cols) || "", "dim");
+  if (!work.length && !cmdAgents) C.put(1, 4, ["No sessions yet · N starts one · : talk to AXA", "No sessions yet · N starts one", "N: new session"].find((t) => width(t) + 5 <= cols) || "", "dim");
   // ---------- motion along the lines ----------
   // a session's line from AXA: to its card's header, or along the shelf to its chip
   const lineTo = (id) => {
