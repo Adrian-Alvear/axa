@@ -19,6 +19,48 @@ function readSlice(file, start, bytes) {
   } finally { closeSync(fd); }
 }
 
+// ---------- a chat's helper agents, as Claude Code records them ----------
+// <chat>/subagents/agent-<id>.meta.json says `finished` when one is over (background ones too, whose end the hooks
+// can miss), and agent-<id>.jsonl holds its steps (the tool calls; read once, then only what was added).
+const STEP = Buffer.from('"type":"tool_use"'), ASSISTANT = Buffer.from('"type":"assistant"');
+// the agent's own tool calls on one transcript line (its replies; never what a tool sent back)
+function stepsIn(line) {
+  if (line.indexOf(STEP) < 0 || line.indexOf(ASSISTANT) < 0) return 0;
+  try { const r = JSON.parse(line.toString("utf8")); return r.type === "assistant" && Array.isArray(r.message?.content) ? r.message.content.filter((b) => b?.type === "tool_use").length : 0; } catch { return 0; }
+}
+const agentDirs = new Map(), agentSteps = new Map(); // chat -> { dir, at } / transcript -> { offset, steps }
+export function agentFacts(chat, id, since = 0) {
+  if (!CHAT_ID.test(String(chat)) || !/^[\w-]{1,64}$/.test(String(id))) return null;
+  let d = agentDirs.get(chat);
+  if (!d || (!d.dir && Date.now() - d.at > 60_000)) agentDirs.set(chat, (d = { dir: chatDir(chat), at: Date.now() }));
+  if (!d.dir) return null;
+  const base = join(d.dir, chat, "subagents", `agent-${id}`);
+  let st; try { st = statSync(`${base}.jsonl`); } catch { return null; }
+  let finished = false;
+  try { finished = statSync(`${base}.meta.json`).mtimeMs >= since && JSON.parse(readFileSync(`${base}.meta.json`, "utf8")).finished === true; } catch {} // (written for this run, not an earlier one)
+  const c = agentSteps.get(base) || { offset: 0, steps: 0 };
+  if (st.size < c.offset) Object.assign(c, { offset: 0, steps: 0 });
+  if (c.offset < st.size) {
+    const fd = openSync(`${base}.jsonl`, "r"), buf = Buffer.alloc(1 << 20);
+    try {
+      let line = [], len = 0; // the line being read (a tool result can be megabytes long)
+      for (let pos = c.offset; pos < st.size;) {
+        const n = readSync(fd, buf, 0, Math.min(buf.length, st.size - pos), pos);
+        if (!n) break;
+        let from = 0;
+        for (let nl = buf.indexOf(10, 0); nl >= 0 && nl < n; nl = buf.indexOf(10, from)) {
+          const whole = len ? Buffer.concat([...line, buf.subarray(from, nl)]) : buf.subarray(from, nl);
+          c.steps += stepsIn(whole); line = []; len = 0; from = nl + 1; c.offset = pos + from;
+        }
+        if (from < n) { line.push(Buffer.from(buf.subarray(from, n))); len += n - from; }
+        pos += n;
+      }
+    } finally { closeSync(fd); }
+  }
+  agentSteps.set(base, c);
+  return { finished, steps: c.steps, at: st.mtimeMs };
+}
+
 // ---------- chats ----------
 // Titles: your own (/rename) wins, then Claude's generated title, then the first thing you typed.
 // Only the start and the end of each transcript are read; results are cached by file size.

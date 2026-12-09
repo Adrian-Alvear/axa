@@ -229,8 +229,10 @@ function trackHelpers(e) {
     const h = (helpers.get(t) || []).find((x) => x.id === e.agent_id);
     if (h) { h.calls++; h.doing = doingText(e); h.at = at; h.recent = [...(h.recent || []), { at, text: clip(h.doing, 160) }].slice(-15); }
   } else if (e.event === "SubagentStart") {
-    const sp = (spawnQueue.get(t) || []).shift();
-    helpers.set(t, [...(helpers.get(t) || []), { id: e.agent_id, type: String(e.agent_type || sp?.type || "helper"), desc: clip(sp?.desc || "", 120), status: "running", start: at, at, calls: 0, parent: sp?.parent, use: sp?.use }].slice(-12));
+    const sp = (spawnQueue.get(t) || []).shift(), old = (helpers.get(t) || []).find((x) => x.id === e.agent_id);
+    // the same agent again (a background one revived to finish): it runs again, never a second copy that stays
+    if (old) Object.assign(old, { status: "running", start: at, at, end: undefined, stale: undefined, doing: undefined });
+    else helpers.set(t, [...(helpers.get(t) || []), { id: e.agent_id, type: String(e.agent_type || sp?.type || "helper"), desc: clip(sp?.desc || "", 120), status: "running", start: at, at, calls: 0, parent: sp?.parent, use: sp?.use }].slice(-12));
   } else if (e.event === "SubagentStop") {
     const h = (helpers.get(t) || []).find((x) => x.id === e.agent_id);
     if (h) Object.assign(h, { status: h.status === "failed" ? "failed" : "done", end: at, at, doing: undefined, report: clip(e.message, 400) });
@@ -243,7 +245,31 @@ function trackHelpers(e) {
     helpers.set(t, (helpers.get(t) || []).filter((h) => h.status === "running" || at - h.at < 30 * 60_000));
   }
 }
-const helpersOf = (id) => (helpers.get(id) || []).map((h) => ({ ...h }));
+// The hooks alone can leave an agent "running" forever: a background agent's end can arrive only as a note to its
+// session, and its steps may not carry its id. So a running one is checked against what Claude Code records for
+// it (setAgentFacts: finished or not, its real steps, when it last wrote), every few seconds; and one not heard of
+// for STALE_MS is over (a fallback, so nothing runs forever).
+export const STALE_MS = 20 * 60_000;
+const FACTS_MS = 3000;
+let agentFacts = () => null;
+export const setAgentFacts = (fn) => (agentFacts = fn);
+function settle(t, now) {
+  const chat = status.get(t)?.session;
+  for (const h of helpers.get(t) || []) {
+    if (h.status !== "running") continue;
+    if (chat && !(now - (h.checked || 0) < FACTS_MS)) {
+      let f = null; try { f = agentFacts(chat, h.id, h.start); } catch {}
+      if (f) {
+        h.checked = now; // (nothing on disk yet costs one look: checked again next time)
+        if (f.steps > h.calls) h.calls = f.steps;
+        if (f.at > h.at) h.at = Math.min(now, f.at);
+        if (f.finished) { Object.assign(h, { status: "done", end: h.at, doing: undefined }); continue; }
+      }
+    }
+    if (now - h.at > STALE_MS) Object.assign(h, { status: "done", stale: true, end: h.at, doing: undefined });
+  }
+}
+const helpersOf = (id, now = Date.now()) => { settle(id, now); return (helpers.get(id) || []).map(({ checked, ...h }) => ({ ...h })); };
 
 // ---------- runs: each instruction a session got, from the prompt to its result ----------
 const runs = [], openRuns = new Map();

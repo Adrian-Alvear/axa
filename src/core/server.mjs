@@ -8,13 +8,13 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { expand, files, inHome, pluginRoot, port, srcDir } from "../paths.mjs";
-import { activity, historyLines, logEvent, onChatSeen, speechEvent, onCommanderReply, onLine, runsSince, startTail, statusOf } from "./events.mjs";
+import { activity, historyLines, logEvent, onChatSeen, speechEvent, onCommanderReply, onLine, runsSince, setAgentFacts, startTail, statusOf } from "./events.mjs";
 import * as V from "./voice.mjs";
 import * as S from "./sessions.mjs";
 import { addLink, listLinks, removeLink, startSupervisor } from "./supervisor.mjs";
 import { getMilestoneReview, listMilestoneReviews, startMilestone } from "./milestone.mjs";
 import { listAgents, listProjects, readRoster } from "./catalog.mjs";
-import { chatMessages, findChat, listChats } from "./claude-data.mjs";
+import { agentFacts, chatMessages, findChat, listChats } from "./claude-data.mjs";
 import { safe } from "./text.mjs";
 import { desktopWants, notifier, notifySettings, showDesktop, voiceHooks } from "./notify.mjs";
 import { createNarrator, lineFor, livenessLine, logLine, sentence1 } from "./narrator.mjs";
@@ -59,6 +59,7 @@ const authed = (req) => hostOk(req) && (!req.headers.origin || origins.has(req.h
 const fromUser = (req) => (req.headers["sec-fetch-site"] === "same-origin" && req.headers.origin) || req.headers["x-axa-client"] === "tui";
 
 S.setStatusSource(statusOf);
+setAgentFacts(agentFacts); // helper agents checked against what Claude Code records for them (finished, steps)
 // notifications (notify.mjs): from the live event log; spoken when the voice is on and idle
 onLine((line) => { try { notifier.event(JSON.parse(line)); } catch {} });
 onChatSeen(S.noteChat);
