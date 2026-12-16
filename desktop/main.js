@@ -45,6 +45,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", (_e, argv) => {
     const link = linkInArgs(argv);
+    log(`second launch handed over${link ? " a link" : ""}`);
     if (link) handleLink(link); else showWindow();
   });
   // macOS hands links over this way
@@ -62,7 +63,12 @@ let hub = hubApi.DEFAULT_URL, token = "";
 /** @type {any[]} */ let sessions = [];
 let pendingSession = "", quitting = false, failures = 0, pollTimer = /** @type {NodeJS.Timeout | null} */ (null);
 const live = new Set(); // shown notifications (kept referenced so their click still works)
-const log = (/** @type {string} */ msg) => console.log(`[axa-desktop] ${msg}`); // (never the token)
+// what happened, to the console and <userData>/axa-desktop.log (state changes only; never the token)
+const log = (/** @type {string} */ msg) => {
+  const line = `${new Date().toISOString()} ${msg}`;
+  console.log(`[axa-desktop] ${line}`);
+  try { fs.appendFileSync(path.join(app.getPath("userData"), "axa-desktop.log"), line + "\n"); } catch { /* not fatal */ }
+};
 
 const exePath = () => process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; // the portable .exe, not its unpacked copy
 const appIcon = () => nativeImage.createFromPath(path.join(__dirname, "build", process.platform === "win32" ? "icon.ico" : "icon.png"));
@@ -80,6 +86,7 @@ async function start() {
   if (!process.argv.includes("--hidden")) createWindow();
   registerShortcut();
   ipcMain.on("axa:retry", () => { failures = 0; poll(); });
+  log(`started (hub ${hub}${profile ? `, profile ${profile}` : ""})`);
   const link = linkInArgs(process.argv);
   if (link) handleLink(link);
   if (process.platform === "win32") ensureStartMenuShortcut();
@@ -151,6 +158,7 @@ function toggleWindow() {
 
 /** @param {string} id */
 function openSession(id) {
+  log(`open session ${id}`);
   showWindow();
   if (view === "console" && win && !win.webContents.isLoading()) openInPage(id);
   else pendingSession = id;
@@ -273,6 +281,7 @@ function registerShortcut() {
 
 // ---------- axa:// links ----------
 function registerProtocol() {
+  if (profile) return; // a side profile (a demo) doesn't take axa:// links from the real app
   if (process.platform === "win32") app.setAsDefaultProtocolClient("axa", exePath(), profile ? [`--profile=${profile}`] : []);
   else app.setAsDefaultProtocolClient("axa");
 }
