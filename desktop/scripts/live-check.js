@@ -7,6 +7,7 @@
 //                                              (from AXA's home folder; run it yourself: it's your key)
 "use strict";
 
+const http = require("node:http");
 const hubApi = require("../lib/hub.js");
 const { countSessions, tooltip } = require("../lib/status.js");
 
@@ -27,8 +28,9 @@ async function get(/** @type {string} */ p, /** @type {Record<string, string>} *
     row("hub reachable, serves the console", page.status === 200 && /<title>AXA Console<\/title>/.test(page.text), `GET / -> ${page.status}`);
     const locked = await get("/api/terms");
     row("API locked without the token", locked.status === 401, `GET /api/terms (no cookie) -> ${locked.status}`);
-    const foreign = await fetch(hub + "/api/terms", { headers: { host: "evil.example:4747" } }).then((r) => r.status).catch(() => 0);
-    row("foreign Host header refused", foreign === 403 || foreign === 401, `-> ${foreign}`);
+    // (fetch replaces a Host header with the real one; node:http sends it as given)
+    const foreign = await new Promise((ok) => { const u = new URL(hub + "/api/terms"); http.get({ hostname: u.hostname, port: u.port, path: u.pathname, headers: { host: "evil.example" } }, (r) => { r.resume(); ok(r.statusCode); }).on("error", () => ok(0)); });
+    row("foreign Host header refused", foreign === 403, `Host: evil.example -> ${foreign}`);
   } catch {
     row("hub reachable", false, `nothing answers at ${hub} (is the AXA daemon running?)`);
   }

@@ -2,41 +2,41 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src file: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+<meta name="color-scheme" content="light dark">
 <title>AXA</title>
 <style>
-  :root { --bg: #04070b; --text: #cfe9f3; --dim: #6c8a99; --accent: #4fd8ff; --amber: #ffb547; --line: rgba(79, 216, 255, .18); }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.6 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace; }
+  :root { --bg: #f6f8fa; --surface: #fff; --text: #13202a; --muted: #5b6b77; --line: #dde3e8; --accent: #0b8fb3; --accent-ink: #fff; --amber: #b86e00; --code: #eef2f5;
+    --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; --mono: "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0e1419; --surface: #141c23; --text: #e3edf2; --muted: #93a4af; --line: #212d36; --accent: #4fd8ff; --accent-ink: #03141c; --amber: #ffb547; --code: #19232b; } }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 15px/1.6 var(--ui); -webkit-font-smoothing: antialiased; }
   body { display: grid; place-items: center; }
-  main { max-width: 560px; padding: 32px; text-align: center; }
-  img { width: 72px; height: 72px; opacity: .9; }
-  h1 { font-size: 15px; font-weight: 500; letter-spacing: .5em; color: var(--accent); text-shadow: 0 0 12px rgba(79, 216, 255, .5); margin: 18px 0 4px; }
-  h2 { font-size: 16px; font-weight: 500; margin: 22px 0 8px; }
-  p { color: var(--dim); margin: 8px 0; }
-  code { color: var(--text); background: rgba(79, 216, 255, .08); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
-  .live { margin-top: 26px; color: var(--dim); font-size: 12px; }
-  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); margin-right: 8px; animation: pulse 1.6s ease-in-out infinite; }
-  @keyframes pulse { 50% { opacity: .25; } }
-  button { margin-top: 18px; background: transparent; color: var(--accent); border: 1px solid var(--accent); border-radius: 6px; padding: 7px 16px; font: inherit; cursor: pointer; }
-  button:hover { background: rgba(79, 216, 255, .1); }
+  main { max-width: 520px; padding: 32px; text-align: center; }
+  img { width: 56px; height: 56px; border-radius: 14px; }
+  h1 { font-size: 24px; font-weight: 500; margin: 20px 0 10px; letter-spacing: -.01em; }
+  p { color: var(--muted); margin: 8px 0; }
+  code { font: 13.5px var(--mono); color: var(--text); background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; }
+  .live { display: inline-flex; align-items: center; gap: 9px; margin-top: 26px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  button { display: block; margin: 16px auto 0; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 10px; padding: 8px 18px; font: 600 14px var(--ui); cursor: pointer; }
   [hidden] { display: none; }
 </style>
 </head>
 <body>
 <main>
   <img src="../build/icon.png" alt="">
-  <h1>AXA</h1>
   <section id="offline" hidden>
-    <h2>The AXA daemon isn't running</h2>
+    <h1>AXA isn't running</h1>
     <p>The app couldn't reach AXA at <code id="hub">localhost:4747</code>.</p>
-    <p>Start it in your WSL terminal with <code>axa</code> (or <code>axa web</code>). Your sessions keep running in tmux while it's down.</p>
+    <p>Start it in your WSL terminal with <code>axa</code>. Your sessions keep running while it's down, and this window picks them up again on its own.</p>
   </section>
   <section id="locked" hidden>
-    <h2>Can't unlock the AXA console</h2>
-    <p>AXA is running, but the app couldn't read the console's key, so the console stays locked.</p>
-    <p>Run <code>axa web</code> once in WSL so AXA creates it, then retry. Nothing else is needed: the app reads the key from your own WSL home folder and keeps it in memory only.</p>
+    <h1>AXA is locked</h1>
+    <p>AXA is running, but the app couldn't read its console key from your WSL home folder.</p>
+    <p>Run <code>axa web</code> once in WSL so AXA creates it, then retry. The app keeps the key in memory only.</p>
   </section>
-  <div class="live"><span class="dot"></span>Trying again every few seconds…</div>
+  <div class="live"><span class="dot"></span>Trying again every few seconds</div>
   <button id="retry">Retry now</button>
 </main>
 <script>

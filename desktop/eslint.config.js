@@ -10,4 +10,6 @@ module.exports = [
     languageOptions: { ecmaVersion: 2022, sourceType: "commonjs", globals: { ...globals.node } },
     rules: { "no-unused-vars": ["error", { argsIgnorePattern: "^_" }], eqeqeq: ["error", "smart"], "no-console": "off" },
   },
+  // the app page and the code it shares with Node run in the browser too
+  { files: ["pages/**/*.js", "lib/markdown.js", "lib/view.js"], languageOptions: { sourceType: "script", globals: { ...globals.browser, ...globals.node } } },
 ];

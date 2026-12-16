@@ -11,5 +11,5 @@
     "types": ["node"],
     "lib": ["ES2022", "DOM"]
   },
-  "include": ["main.js", "preload.js", "lib/**/*.js", "scripts/**/*.js", "test/**/*.js"]
+  "include": ["main.js", "preload.js", "pages/**/*.js", "lib/**/*.js", "scripts/**/*.js", "test/**/*.js"]
 }

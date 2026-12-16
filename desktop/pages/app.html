@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'">
+<meta name="color-scheme" content="light dark">
+<title>AXA</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<aside id="side">
+  <div class="side-top">
+    <div class="brand"><img src="../build/icon.png" alt=""><span>AXA</span></div>
+    <button class="icon-btn" id="collapse" title="Hide sidebar (Ctrl+B)" aria-label="Hide sidebar"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg></button>
+  </div>
+  <button id="new" class="new-chat" title="Talk to AXA (Ctrl+N)"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg><span>New chat</span></button>
+  <label class="search"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l3.5 3.5"/></svg><input id="q" type="search" placeholder="Search" spellcheck="false" autocomplete="off"></label>
+  <nav id="lists">
+    <section class="group" id="g-projects">
+      <button class="group-head" aria-expanded="true"><span>Projects</span><svg class="chev" viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button>
+      <ul id="projects" class="list"></ul>
+    </section>
+    <section class="group" id="g-recents">
+      <button class="group-head" aria-expanded="true"><span>Recents</span><svg class="chev" viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button>
+      <div id="filter" hidden><span id="filter-name"></span><button id="filter-new" class="link">+ New session</button><button id="filter-clear" class="icon-btn small" aria-label="Clear filter">×</button></div>
+      <ul id="recents" class="list"></ul>
+    </section>
+  </nav>
+  <div class="side-foot">
+    <button id="me" class="me"><span class="avatar">A</span><span class="me-text"><span class="me-name">You</span><span class="me-sub" id="conn">Connecting…</span></span><svg viewBox="0 0 20 20"><circle cx="5" cy="10" r="1.2"/><circle cx="10" cy="10" r="1.2"/><circle cx="15" cy="10" r="1.2"/></svg></button>
+    <div id="settings" class="popover" hidden>
+      <div class="pop-title">Settings</div>
+      <div class="row"><span>Theme</span><div class="seg" id="theme"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+      <label class="row"><span>Notifications</span><input type="checkbox" id="set-notify"></label>
+      <label class="row"><span>Launch at login</span><input type="checkbox" id="set-login"></label>
+      <div class="row muted"><span>Show AXA</span><kbd id="set-shortcut">Ctrl+Alt+A</kbd></div>
+      <div class="row muted"><span>Hub</span><span id="set-hub">localhost:4747</span></div>
+    </div>
+  </div>
+</aside>
+
+<main id="main">
+  <header id="top">
+    <button class="icon-btn" id="expand" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar" hidden><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg></button>
+    <div class="title"><div id="title">AXA</div><div id="subtitle"></div></div>
+    <button class="icon-btn" id="panel-btn" title="Changes, terminal and usage" aria-label="Toggle side panel"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/></svg></button>
+  </header>
+  <div id="scroll">
+    <div id="conv" class="column"></div>
+  </div>
+  <footer id="compose-wrap">
+    <div class="column">
+      <form id="composer">
+        <textarea id="input" rows="1" placeholder="Message AXA…" spellcheck="true"></textarea>
+        <div class="compose-bar">
+          <button type="button" class="icon-btn" id="attach" title="Attach files (coming soon)" aria-label="Attach files" disabled><svg viewBox="0 0 20 20"><path d="M14.5 9.5l-5 5a3 3 0 01-4.2-4.2l6-6a2 2 0 012.8 2.8l-6 6a1 1 0 01-1.4-1.4l5-5"/></svg></button>
+          <span id="compose-note"></span>
+          <button type="submit" id="send" aria-label="Send" disabled><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg></button>
+        </div>
+      </form>
+      <div class="fine">AXA's sessions can make mistakes. Check what they change before you ship it.</div>
+    </div>
+  </footer>
+</main>
+
+<section id="panel" hidden>
+  <div class="tabs" role="tablist"><button data-tab="changes" class="on">Changes</button><button data-tab="terminal">Terminal</button><button data-tab="usage">Usage</button></div>
+  <div id="panel-body"></div>
+</section>
+
+<script src="../lib/markdown.js"></script>
+<script src="../lib/view.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

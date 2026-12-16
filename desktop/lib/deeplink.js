@@ -21,28 +21,4 @@ function linkInArgs(argv) {
   return (argv || []).find((a) => typeof a === "string" && a.toLowerCase().startsWith("axa://")) || null;
 }
 
-/**
- * JavaScript run in the console page to show one session: the console keeps an id -> tab map (`tabs`),
- * openTab(info) and activate(id) (src/web/index.html). The id is checked before it gets here and is
- * passed as JSON, never pasted into code.
- * @param {string} id
- */
-function openSessionScript(id) {
-  if (!ID.test(id)) throw new Error("bad session id");
-  return `(async (id) => {
-    try {
-      if (typeof activate !== "function" || typeof tabs === "undefined") return false;
-      if (!tabs.has(id)) {
-        const r = await fetch("/api/terms");
-        const info = r.ok ? (await r.json()).find((s) => s.id === id) : null;
-        if (!info) return false;
-        openTab(info);
-      }
-      activate(id);
-      if (typeof setTermsOpen === "function") setTermsOpen(true);
-      return true;
-    } catch { return false; }
-  })(${JSON.stringify(id)})`;
-}
-
-module.exports = { parseLink, linkInArgs, openSessionScript };
+module.exports = { parseLink, linkInArgs };
