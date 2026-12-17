@@ -1,0 +1,53 @@
+/* AXA desktop design tokens (documented in docs/desktop/DESIGN.md, "Colour tokens").
+   Neutral graphite surfaces, one restrained accent (AXA teal), muted status colours.
+   Surfaces step up gently: sidebar < main < panel < surface (cards, composer) < raised (popovers). */
+:root {
+  /* surfaces */
+  --side: #f4f4f5; --bg: #fbfbfb; --panel: #f7f7f8; --surface: #ffffff; --raised: #ffffff; --sunken: #f1f1f3;
+  --hover: rgba(24, 24, 27, .045); --active: rgba(24, 24, 27, .075);
+  /* ink and lines */
+  --text: #1c1c1f; --muted: #5d5d66; --faint: #8c8c95; --line: #e6e6e9; --line2: #d6d6db;
+  /* the one accent */
+  --accent: #0f7490; --accent-hover: #0c6178; --accent-ink: #ffffff; --accent-soft: rgba(15, 116, 144, .09); --focus: rgba(15, 116, 144, .35);
+  /* status: muted but clear; each has a soft fill and a line for cards */
+  --needs: #a8650f; --needs-soft: #fdf6ea; --needs-line: #ecd3ab;
+  --done: #2f7d55; --done-soft: #eef7f1;
+  --failed: #b8463e; --failed-soft: #fcf0ef; --failed-line: #efc9c5;
+  --ended: #9c9ca5;
+  --working: var(--accent);
+  /* risk */
+  --risk-safe: var(--done); --risk-safe-soft: var(--done-soft);
+  --risk-review: var(--needs); --risk-review-soft: var(--needs-soft);
+  --risk-oneway: var(--failed); --risk-oneway-soft: var(--failed-soft);
+  /* code and diffs */
+  --code-bg: #f6f6f7; --add-bg: #edf7f0; --add-ink: #2a7048; --add-mark: #cfe9d8; --del-bg: #fcefee; --del-ink: #a5403a; --del-mark: #f4d2cf;
+  --syn-key: #8a3ffc; --syn-str: #2a7048; --syn-num: #b35c00; --syn-com: #8c8c95; --syn-fn: #0f6a85; --syn-type: #9d3a6e;
+  --user-bubble: #efeff1;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 20px rgba(0, 0, 0, .05);
+  --shadow-lg: 0 2px 6px rgba(0, 0, 0, .06), 0 18px 48px rgba(0, 0, 0, .12);
+  --scrim: rgba(20, 20, 22, .45);
+  /* type */
+  --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: "Cascadia Code", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --r-sm: 6px; --r: 10px; --r-lg: 14px; --r-xl: 20px;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --side: #121214; --bg: #18181b; --panel: #1c1c1f; --surface: #212125; --raised: #27272c; --sunken: #141416;
+    --hover: rgba(255, 255, 255, .045); --active: rgba(255, 255, 255, .075);
+    --text: #ececef; --muted: #a1a1aa; --faint: #72727b; --line: #2a2a2f; --line2: #38383e;
+    --accent: #62b9d1; --accent-hover: #7cc6da; --accent-ink: #0d1a1e; --accent-soft: rgba(98, 185, 209, .12); --focus: rgba(98, 185, 209, .4);
+    --needs: #d9a75e; --needs-soft: rgba(217, 167, 94, .08); --needs-line: rgba(217, 167, 94, .32);
+    --done: #79b993; --done-soft: rgba(121, 185, 147, .09);
+    --failed: #df7f77; --failed-soft: rgba(223, 127, 119, .09); --failed-line: rgba(223, 127, 119, .32);
+    --ended: #6c6c75;
+    --code-bg: #141416; --add-bg: rgba(121, 185, 147, .09); --add-ink: #8fcaa6; --add-mark: rgba(121, 185, 147, .24); --del-bg: rgba(223, 127, 119, .09); --del-ink: #e9958e; --del-mark: rgba(223, 127, 119, .24);
+    --syn-key: #c4a5ff; --syn-str: #93cfa8; --syn-num: #e6b276; --syn-com: #6f6f78; --syn-fn: #7cc6da; --syn-type: #e59ac0;
+    --user-bubble: #27272c;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .22);
+    --shadow-lg: 0 2px 8px rgba(0, 0, 0, .4), 0 24px 60px rgba(0, 0, 0, .45);
+    --scrim: rgba(0, 0, 0, .6);
+    color-scheme: dark;
+  }
+}

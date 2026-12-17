@@ -35,3 +35,21 @@ test("the .ico lists every size with the right offsets", () => {
   assert.equal(f.readUInt32LE(6 + 16 + 12), 6 + 32 + a.length);
   assert.equal(f.length, 6 + 32 + a.length + b.length);
 });
+
+test("every logo option draws, differs from the others, and has a matching SVG", () => {
+  const LOGO = require("../lib/logo.js");
+  const names = Object.keys(LOGO.LOGOS);
+  assert.ok(names.length === 3 && names.includes(LOGO.DEFAULT));
+  const px = names.map((logo) => render(32, { logo }));
+  assert.notDeepEqual(px[0], px[1]);
+  assert.notDeepEqual(px[1], px[2]);
+  for (const n of names) {
+    const svg = LOGO.svg(n);
+    assert.match(svg, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 100 100"/);
+    assert.match(svg, /<rect width="100" height="100" rx="22"/);
+    assert.ok(!LOGO.svg(n, { tile: false }).includes("<rect"));
+    assert.match(svg, /data-c="accent"/);
+  }
+  // an unknown name falls back to the default
+  assert.equal(LOGO.svg("nope"), LOGO.svg(LOGO.DEFAULT));
+});

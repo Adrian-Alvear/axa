@@ -3,7 +3,7 @@
   "productName": "AXA",
   "version": "0.1.0",
   "private": true,
-  "description": "AXA desktop app: the AXA console in its own window, with a tray, notifications and a global shortcut",
+  "description": "AXA desktop app: a calm, chat-first window onto AXA, with a tray, notifications and a global shortcut",
   "main": "main.js",
   "type": "commonjs",
   "scripts": {
@@ -67,5 +67,8 @@
       "en-US"
     ],
     "compression": "normal"
+  },
+  "axa": {
+    "logo": "apex"
   }
 }

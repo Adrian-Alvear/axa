@@ -1,13 +1,19 @@
-// AXA's icon, drawn in code (no image tools needed to build): a dark rounded square with the console's cyan
-// "A", and for the tray a status badge (amber: needs you, green: working, red: failed, grey: daemon down)
-// that can carry a count. Renders RGBA pixels, encodes PNG, and packs a Windows .ico.
+// AXA's icon, rasterised in code from the mark's geometry (lib/logo.js), so no image tools are needed to build:
+// the graphite rounded tile with the light glyph and its accent; for the tray, a status badge (amber: needs you,
+// accent: working, red: failed, grey: daemon down) that can carry a count. Renders RGBA pixels, encodes PNG, and
+// packs a Windows .ico. The logo option comes from package.json ("axa.logo"), or the `logo` argument.
 "use strict";
 
 const zlib = require("node:zlib");
+const LOGO = require("./logo.js");
 
+/** The logo option this build uses (package.json "axa": { "logo": ... }). */
+const defaultLogo = () => { try { return String(require("../package.json").axa?.logo || LOGO.DEFAULT); } catch { return LOGO.DEFAULT; } };
+
+const hex = (/** @type {string} */ h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const C = {
-  bg: [4, 7, 11], edge: [79, 216, 255], accent: [79, 216, 255],
-  needs: [255, 181, 71], working: [94, 242, 194], failed: [255, 84, 104], offline: [108, 138, 153], ink: [4, 7, 11],
+  tile: hex(LOGO.COLORS.tile), glyph: hex(LOGO.COLORS.glyph), accent: hex(LOGO.COLORS.accent),
+  needs: hex("#e3a857"), working: hex(LOGO.COLORS.accent), failed: hex("#e2766d"), offline: hex("#8b8b94"), ink: hex("#141416"),
 };
 
 // distance from point p to segment ab
@@ -24,12 +30,14 @@ const inRoundRect = (/** @type {number} */ x, /** @type {number} */ y, /** @type
 // 3x5 digits for the badge
 const DIGITS = ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001", "111100111001111", "111100111101111", "111001001001001", "111101111101111", "111101111001111"];
 
+/** @typedef {{ badge?: "needs" | "working" | "failed" | "offline" | null, count?: number, logo?: string }} IconOptions */
+
 /**
  * One sample: the colour at (x, y) in the unit square, or null (transparent).
- * @param {number} x @param {number} y @param {{ badge?: "needs" | "working" | "failed" | "offline" | null, count?: number, small?: boolean }} o
+ * @param {number} x @param {number} y @param {IconOptions & { small?: boolean }} o
  * @returns {number[] | null}
  */
-function sample(x, y, { badge = null, count = 0, small = false }) {
+function sample(x, y, { badge = null, count = 0, small = false, logo }) {
   if (badge) {
     const bx = 0.74, by = 0.74, br = 0.26, d = Math.hypot(x - bx, y - by);
     if (d <= br) {
@@ -43,21 +51,25 @@ function sample(x, y, { badge = null, count = 0, small = false }) {
     if (d <= br + 0.06) return null; // a clear ring around the badge
   }
   if (!inRoundRect(x, y, 0.22)) return null;
-  const edge = !small && !inRoundRect(x, y, 0.185, 0.465);
-  // the "A": two legs and a crossbar
-  const w = small ? 0.075 : 0.06;
-  const legs = Math.min(segDist(x, y, 0.5, 0.2, 0.25, 0.8), segDist(x, y, 0.5, 0.2, 0.75, 0.8));
-  const bar = segDist(x, y, 0.36, 0.6, 0.64, 0.6);
-  if (legs <= w || bar <= w * 0.8) return C.accent;
-  return edge ? C.edge.map((v, i) => Math.round(v * 0.45 + C.bg[i] * 0.55)) : C.bg;
+  // small sizes get slightly heavier strokes so the mark holds up at 16 px
+  const heavy = small ? 1.14 : 1;
+  const shapes = LOGO.pick(logo || defaultLogo()).shapes;
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    const s = shapes[i];
+    let hit = false;
+    if ("dot" in s) hit = Math.hypot(x - s.dot[0], y - s.dot[1]) <= s.r * heavy;
+    else for (let k = 1; k < s.line.length && !hit; k++) hit = segDist(x, y, s.line[k - 1][0], s.line[k - 1][1], s.line[k][0], s.line[k][1]) <= (s.w / 2) * heavy;
+    if (hit) return s.c === "accent" ? C.accent : C.glyph;
+  }
+  return C.tile;
 }
 
 /**
  * Pixels of the icon at size px, RGBA, 4x4 supersampled.
- * @param {number} size @param {{ badge?: "needs" | "working" | "failed" | "offline" | null, count?: number }} [o]
+ * @param {number} size @param {IconOptions} [o]
  */
 function render(size, o = {}) {
-  const px = Buffer.alloc(size * size * 4), N = 4, small = size <= 32;
+  const px = Buffer.alloc(size * size * 4), N = 4, small = size <= 24;
   for (let j = 0; j < size; j++) {
     for (let i = 0; i < size; i++) {
       let r = 0, g = 0, b = 0, a = 0;
@@ -81,12 +93,12 @@ const chunk = (/** @type {string} */ type, /** @type {Buffer} */ data) => {
   return Buffer.concat([len, td, crc]);
 };
 
-/** PNG bytes of RGBA pixels. @param {Buffer} rgba @param {number} size */
-function png(rgba, size) {
+/** PNG bytes of RGBA pixels. @param {Buffer} rgba @param {number} w @param {number} [h] */
+function png(rgba, w, h = w) {
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
-  const raw = Buffer.alloc(size * (size * 4 + 1));
-  for (let y = 0; y < size; y++) rgba.copy(raw, y * (size * 4 + 1) + 1, y * size * 4, (y + 1) * size * 4);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+  const raw = Buffer.alloc(h * (w * 4 + 1));
+  for (let y = 0; y < h; y++) rgba.copy(raw, y * (w * 4 + 1) + 1, y * w * 4, (y + 1) * w * 4);
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", Buffer.alloc(0))]);
 }
 
@@ -103,7 +115,7 @@ function ico(images) {
   return Buffer.concat([head, ...dir, ...images.map((i) => i.data)]);
 }
 
-/** PNG of the icon. @param {number} size @param {{ badge?: "needs" | "working" | "failed" | "offline" | null, count?: number }} [o] */
+/** PNG of the icon. @param {number} size @param {IconOptions} [o] */
 const iconPng = (size, o) => png(render(size, o), size);
 
-module.exports = { render, png, ico, iconPng, crc32 };
+module.exports = { render, png, ico, iconPng, crc32, defaultLogo };
