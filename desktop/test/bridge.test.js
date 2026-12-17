@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createBridge, followEvents, readable } = require("../lib/bridge.js");
+const { createBridge, followEvents, readable, fileType } = require("../lib/bridge.js");
 const { createDemoHub } = require("../scripts/demo-hub.js");
 
 test("the page may read only the allowlisted, read-only paths", () => {
@@ -27,7 +27,7 @@ test("against the demo hub: read, send to the commander, answer a needs-you prom
   const b = createBridge({ hub: () => `http://localhost:${h.port}`, token: () => h.token });
   try {
     const terms = await b.get("/api/terms");
-    assert.ok(terms.ok && terms.data.length === 6);
+    assert.ok(terms.ok && terms.data.length === 8);
     const t3 = terms.data.find((/** @type {any} */ s) => s.id === "t3");
     assert.equal(t3.status, "waiting");
     // a message can't go to a session that waits on a prompt
@@ -54,6 +54,33 @@ test("answering needs the user-client header: the demo hub refuses an answer wit
   try {
     const r = await fetch(`http://localhost:${h.port}/api/terms/t3/answer`, { method: "POST", headers: { cookie: `axa_token=${h.token}`, "content-type": "application/json" }, body: JSON.stringify({ n: 1, label: "Yes" }) });
     assert.equal(r.status, 403);
+  } finally { await h.close(); }
+});
+
+test("the proposed panel endpoints are readable; files only by type, never by relative path", () => {
+  for (const p of ["/api/approvals", "/api/terms/t3/overview", "/api/terms/t3/images", "/api/terms/t3/artifacts", "/api/terms/t3/previews"]) assert.ok(readable(p), p);
+  for (const p of ["/api/terms/t3/file", "/api/terms/t3/images?x=1", "/api/approvals/t3"]) assert.ok(!readable(p), p);
+  assert.equal(fileType("/home/me/p/shots/a.png"), "image/png");
+  assert.equal(fileType("C:\\Users\\me\\report.PDF"), "application/pdf");
+  assert.equal(fileType("/home/me/p/notes.md"), "text/markdown");
+  for (const p of ["shots/a.png", "/home/me/../etc/passwd.txt", "/home/me/p/setup.exe", "/home/me/p/x.png\n", "/home/me/.ssh/id_rsa", 7]) assert.equal(fileType(p), "", String(p));
+});
+
+test("against the demo hub: approvals with recommendations, overview, and a listed file's bytes (an unlisted one is refused)", async () => {
+  const h = await createDemoHub();
+  const b = createBridge({ hub: () => `http://localhost:${h.port}`, token: () => h.token });
+  try {
+    const ap = await b.get("/api/approvals");
+    assert.deepEqual(ap.data.map((/** @type {any} */ a) => a.session).sort(), ["t3", "t7", "t8"]);
+    assert.equal(ap.data.find((/** @type {any} */ a) => a.session === "t7").recommendation.verdict, "decline");
+    const ov = await b.get("/api/terms/t2/overview");
+    assert.ok(ov.ok && ov.data.steps.length && ov.data.files.length && ov.data.checks.length);
+    const imgs = await b.get("/api/terms/t3/images");
+    const png = await b.file("t3", imgs.data[0].path);
+    assert.ok(png.ok && png.type === "image/png" && png.bytes && png.bytes.subarray(1, 4).toString() === "PNG");
+    // a real file, but not one the hub listed for this session
+    assert.equal((await b.file("t2", imgs.data[0].path)).status, 404);
+    assert.equal((await b.file("t3", "relative.png")).status, 400);
   } finally { await h.close(); }
 });
 

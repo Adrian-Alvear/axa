@@ -52,7 +52,7 @@ test("against a hub with the real access rules: online with the token, locked wi
   try {
     const ok = await hubApi.readSessions(url, h.token);
     assert.equal(ok.state, "online");
-    assert.equal(ok.state === "online" && ok.sessions.length, 6);
+    assert.equal(ok.state === "online" && ok.sessions.length, 8);
     const bad = await hubApi.readSessions(url, "b".repeat(48));
     assert.deepEqual(bad, { state: "locked", reason: "http-401" });
     assert.deepEqual(await hubApi.readSessions(url, ""), { state: "locked", reason: "no-token" });

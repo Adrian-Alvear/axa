@@ -77,7 +77,7 @@
     return out.join("\n");
   }
 
-  const api = { render, esc };
+  const api = { render, esc, inline: (/** @type {string} */ s) => inline(esc(s)) };
   if (typeof module === "object" && module.exports) module.exports = api;
   else /** @type {any} */ (root).AXAMarkdown = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

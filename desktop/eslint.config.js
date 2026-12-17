@@ -11,5 +11,5 @@ module.exports = [
     rules: { "no-unused-vars": ["error", { argsIgnorePattern: "^_" }], eqeqeq: ["error", "smart"], "no-console": "off" },
   },
   // the app page and the code it shares with Node run in the browser too
-  { files: ["pages/**/*.js", "lib/markdown.js", "lib/view.js"], languageOptions: { sourceType: "script", globals: { ...globals.browser, ...globals.node } } },
+  { files: ["pages/**/*.js", "lib/markdown.js", "lib/view.js", "lib/logo.js", "lib/approval.js", "lib/diff.js"], languageOptions: { sourceType: "script", globals: { ...globals.browser, ...globals.node } } },
 ];
