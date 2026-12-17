@@ -104,6 +104,14 @@ const paneCommand = (t, fresh = false) => {
   }
   return t.cmd.name;
 };
+// The pid of a live session's pane process (the shell that runs Claude Code): the root of its process tree,
+// for finding the servers it started (previews.mjs)
+export const panePid = (id) => {
+  const t = terms.get(id);
+  if (!t || !t.alive) return null;
+  const pid = Number((tmux("display-message", "-p", "-t", pane(id), "#{pane_pid}").stdout || "").trim());
+  return Number.isInteger(pid) && pid > 1 ? pid : null;
+};
 const SHELL_NAMES = new Set(["bash", "zsh", "sh", "dash", "ksh", "mksh", "fish", "tcsh", "csh", "nu", "xonsh"]);
 export const claudeGone = (cmd, shell = process.env.SHELL) => !!cmd && (SHELL_NAMES.has(cmd.replace(/^-/, "")) || cmd === basename(shell || "/bin/bash"));
 function choicesOf(t) {

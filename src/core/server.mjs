@@ -4,7 +4,7 @@
 // Security: binds to 127.0.0.1 only, rejects foreign Host/Origin headers (DNS rebinding, other
 // websites), and requires a secret token (~/.axa/console-token) exchanged for a SameSite=Strict cookie.
 import { createServer } from "node:http";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { expand, files, inHome, pluginRoot, port, srcDir } from "../paths.mjs";
@@ -31,6 +31,11 @@ import { branchFacts, capRefusal, createCheckTracker, createSendQueue, maxWorkin
 import { briefNotification, briefTick, reviewProjects } from "./projects.mjs";
 import { MORE_DETAIL, firstLine, notesNeedSummary, prefetchSummary, spokenReply, summaryMode } from "./summary.mjs";
 import { readMilestones } from "./milestone.mjs";
+import { chatFile } from "./claude-data.mjs";
+import { pageOf, readTranscript } from "./transcript.mjs";
+import { MIME, listedFile, rootOf, sessionFiles } from "./session-files.mjs";
+import { listPreviews } from "./previews.mjs";
+import { changedFiles, overviewOf } from "./overview.mjs";
 
 // every project in progress (projects.mjs; cached 60 s, sessions always fresh)
 const projectReview = (fresh = false) => reviewProjects({ projects: listProjects(), sessions: S.listSessions(), reviews: listMilestoneReviews(), stored: readMilestones(), fresh });
@@ -308,6 +313,42 @@ function usageReport() {
   return { sessions, projects: byProjectDay(ss), limits, limits_text: limitsText(limits), total_cost: Math.round(sessions.reduce((a, x) => a + (x.cost || 0), 0) * 100) / 100 };
 }
 
+// ---------- a session's conversation, files and previews (the desktop app; transcript.mjs, session-files.mjs, previews.mjs) ----------
+const itemsOf = (s) => { const f = s?.chat ? chatFile(s.chat) : null; return (f && readTranscript(f)?.items) || []; };
+const filesOf = (s) => sessionFiles(s, itemsOf(s), { since: s.created || 0 });
+const previewsOf = (s) => (s.alive ? listPreviews(S.panePid(s.id), { exclude: [port], tag: s.id }) : []);
+// /events also carries named events (the web console's onmessage never sees them): "transcript" (new items in a
+// session's conversation, every 1.5 s) and "files" (its screenshots, artifacts or previews changed, every 10 s).
+// Only polled while someone listens.
+const listeners = new Set();
+const broadcast = (event, data) => { const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of listeners) res.write(msg); };
+const seenFiles = new Map(), primed = new Set(); // session -> signature; sessions whose history was read
+setInterval(() => {
+  if (!listeners.size) return;
+  for (const s of S.listSessions()) {
+    if (!s.alive || !s.chat) continue;
+    const f = chatFile(s.chat), r = f && readTranscript(f);
+    // (the first read of a session is its history, not news)
+    if (!primed.has(s.id)) { primed.add(s.id); continue; }
+    if (r && r.added.length) broadcast("transcript", { session: s.id, items: r.added.slice(-100) });
+  }
+}, 1500).unref();
+setInterval(() => {
+  if (!listeners.size) return;
+  for (const s of S.listSessions()) {
+    if (!s.alive) continue;
+    try {
+      const { images, artifacts } = filesOf(s), previews = previewsOf(s);
+      const sig = JSON.stringify([images.map((i) => [i.path, i.at]), artifacts.map((a) => [a.path, a.at]), previews.map((p) => p.port)]);
+      if (seenFiles.get(s.id) === sig) continue;
+      const first = !seenFiles.has(s.id);
+      seenFiles.set(s.id, sig);
+      if (!first) broadcast("files", { session: s.id, images: images.length, artifacts: artifacts.length, previews });
+    } catch {}
+  }
+}, 10_000).unref();
+const termOr404 = (id) => { const s = S.getSession(id); if (!s) throw Object.assign(new Error("no such session"), { code: 404 }); return s; };
+
 // ---------- http ----------
 const json = (res, code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
 const readBody = (req) => new Promise((ok) => { let b = ""; req.on("data", (c) => (b += c).length > 1e5 && req.destroy()); req.on("end", () => { try { ok(JSON.parse(b || "{}")); } catch { ok({}); } }); });
@@ -367,6 +408,15 @@ const routes = [
     return [r.ok ? 200 : 409, r];
   }],
   ["GET", /^\/api\/terms\/([\w-]+)\/screen$/, (m, req, u) => { const r = S.readScreen(m[1], Number(u.searchParams.get("lines")) || 60); return [r ? 200 : 404, r || { error: "no such session" }]; }],
+  // the whole conversation, paged: the latest `limit` items (default 200, at most 1000), before `before` (ms)
+  ["GET", /^\/api\/terms\/([\w-]+)\/transcript$/, (m, req, u) => [200, pageOf(itemsOf(termOr404(m[1])), { limit: u.searchParams.get("limit"), before: Number(u.searchParams.get("before")) || 0 })]],
+  ["GET", /^\/api\/terms\/([\w-]+)\/images$/, (m) => [200, filesOf(termOr404(m[1])).images]],
+  ["GET", /^\/api\/terms\/([\w-]+)\/artifacts$/, (m) => [200, filesOf(termOr404(m[1])).artifacts]],
+  ["GET", /^\/api\/terms\/([\w-]+)\/previews$/, (m) => [200, previewsOf(termOr404(m[1]))]],
+  ["GET", /^\/api\/terms\/([\w-]+)\/overview$/, (m) => {
+    const s = termOr404(m[1]), root = rootOf(s);
+    return [200, { ...overviewOf(itemsOf(s)), files: root && s.mode !== "axa" ? changedFiles(root) : [], status: s.status, branch: s.git?.branch || s.worktree?.branch || null, tokens: s.usage?.tokens ?? null, cost: s.usage?.cost ?? null, model: s.usage?.model || null }];
+  }],
   ["GET", /^\/api\/terms\/([\w-]+)\/diff$/, async (m) => { const r = await S.diffSession(m[1]); return [r ? 200 : 404, r ? { ...r, rows: diffLines(r.diff) } : { error: "no such session" }]; }],
   // comments on a session's diff (diffcomments.mjs): packed into one message and typed into that session through
   // the usual safe send path, so it shows in its chat. Only you comment (the hub or the web page).
@@ -496,8 +546,21 @@ const server = createServer(async (req, res) => {
     res.write(`event: history\ndata: ${JSON.stringify(historyLines().map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean))}\n\n`);
     const off = onLine((line) => res.write(`data: ${line}\n\n`));
     const ping = setInterval(() => res.write(": ping\n\n"), 15000);
-    req.on("close", () => { off(); clearInterval(ping); });
+    listeners.add(res);
+    req.on("close", () => { off(); clearInterval(ping); listeners.delete(res); });
     return;
+  }
+  // the bytes of one of a session's listed screenshots or artifacts: read-only, only a path the lists return,
+  // inside the session's own folder (session-files.mjs). HTML and SVG are sandboxed: no scripts, no requests.
+  const fm = req.method === "GET" && /^\/api\/terms\/([\w-]+)\/file$/.exec(path);
+  if (fm) {
+    const s = S.getSession(fm[1]);
+    const f = s && listedFile(s, itemsOf(s), u.searchParams.get("path") || "", { since: s.created || 0 });
+    if (!f) return json(res, 404, { error: "not one of this session's files" });
+    const ext = (f.path.match(/\.[^./]+$/)?.[0] || "").toLowerCase();
+    res.writeHead(200, { "content-type": MIME[ext] || "application/octet-stream", "content-length": f.bytes, "x-content-type-options": "nosniff", "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox", ...(MIME[ext] ? {} : { "content-disposition": "attachment" }) });
+    return createReadStream(f.path).pipe(res);
   }
   for (const [method, re, fn] of routes) {
     const m = req.method === method && path.match(re);

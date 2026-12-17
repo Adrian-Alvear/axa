@@ -133,6 +133,16 @@ function chatDir(chat) {
   try { for (const d of readdirSync(projectsDir())) if (existsSync(join(projectsDir(), d, `${chat}.jsonl`))) return join(projectsDir(), d); } catch {}
   return null;
 }
+// A chat's transcript file (cached; a miss is looked up again after a minute: the file appears with the first message)
+const fileOf = new Map(); // chat -> { path, at }
+export function chatFile(chat) {
+  if (!CHAT_ID.test(String(chat || ""))) return null;
+  const c = fileOf.get(chat);
+  if (c && (c.path ? existsSync(c.path) : Date.now() - c.at < 60_000)) return c.path;
+  const d = chatDir(chat), path = d ? join(d, `${chat}.jsonl`) : null;
+  fileOf.set(chat, { path, at: Date.now() });
+  return path;
+}
 function refreshUsage(chat) {
   const c = usageCache.get(chat) || { files: new Map(), seen: new Map(), tot: { input: 0, cached: 0, output: 0, written: 0 }, days: {} };
   usageCache.set(chat, c);
