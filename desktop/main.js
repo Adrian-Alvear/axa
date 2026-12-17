@@ -78,6 +78,7 @@ let pollTimer = /** @type {NodeJS.Timeout | null} */ (null);
 const live = new Set(); // shown notifications (kept referenced so their click still works)
 const bridge = createBridge({ hub: () => hub, token: () => token });
 /** @type {{ distro: string, home: string } | null} */ let wsl = null;
+/** @type {{ distro: string, home: string }[]} */ let wslAll = [];
 const revealable = new Set(); // file paths the hub listed for a session (only these can be shown in a folder)
 
 const exePath = () => process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; // the portable .exe, not its unpacked copy
@@ -108,10 +109,23 @@ async function start() {
 
 // ---------- the token ----------
 async function findToken() {
-  if (process.platform === "win32" && !wsl) wsl = await hubApi.findWsl();
-  const files = hubApi.tokenCandidates({ config: { tokenFile: flag("token-file") || config.tokenFile }, wsl: flag("token-file") ? null : wsl });
+  const own = flag("token-file");
+  if (process.platform === "win32" && !own && !wslAll.length) {
+    wslAll = await hubApi.findWsl();
+    wsl = wslAll[0] || null;
+    log(`WSL distros with a home: ${wslAll.map((w) => w.distro).join(", ") || "none"}`);
+  }
+  const files = hubApi.tokenCandidates({ config: { tokenFile: own || config.tokenFile }, wsl: own ? null : wslAll });
   token = hubApi.readToken(files);
-  log(token ? "console key found" : `console key not found (looked in ${files.length} place${files.length === 1 ? "" : "s"})`);
+  let via = "a file";
+  // the share can be unreachable (a stopped distro, an old Windows): ask WSL for it directly, in memory only
+  if (!token && process.platform === "win32" && !own) {
+    for (const w of wslAll) {
+      token = await hubApi.readTokenViaWsl(w.distro);
+      if (token) { via = `wsl.exe (${w.distro})`; wsl = w; break; }
+    }
+  }
+  log(token ? `console key found through ${via}` : `console key not found (looked in ${files.length} place${files.length === 1 ? "" : "s"}${wslAll.length ? " and asked WSL" : ""})`);
 }
 
 // ---------- the page's requests (only from the app's own pages) ----------

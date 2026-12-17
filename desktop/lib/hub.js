@@ -41,30 +41,73 @@ function tokenCandidates({ env = process.env, platform = process.platform, confi
   if (env.AXA_DESKTOP_TOKEN_FILE) out.push(env.AXA_DESKTOP_TOKEN_FILE);
   if (config.tokenFile) out.push(config.tokenFile);
   if (platform === "win32") {
-    // AXA runs in WSL: its home folder, seen from Windows through the \\wsl.localhost share
-    if (wsl && wsl.distro && wsl.home) out.push(wslPath(wsl.distro, `${wsl.home.replace(/\/+$/, "")}/.axa/${TOKEN_NAME}`));
+    // AXA runs in WSL: its home folder, seen from Windows through \\wsl.localhost (and the older \\wsl$),
+    // for every distro that has a Linux home, the likeliest first
+    for (const w of [wsl].flat()) {
+      if (!w || !w.distro || !w.home) continue;
+      const p = `${w.home.replace(/\/+$/, "")}/.axa/${TOKEN_NAME}`;
+      out.push(wslPath(w.distro, p), wslPath(w.distro, p, "wsl$"));
+    }
   } else {
     out.push(path.join(env.AXA_HOME || path.join(os.homedir(), ".axa"), TOKEN_NAME));
   }
   return out;
 }
 
-/** \\wsl.localhost\<distro>\<linux path> @param {string} distro @param {string} linuxPath */
-function wslPath(distro, linuxPath) {
-  return `\\\\wsl.localhost\\${distro}${linuxPath.replace(/\//g, "\\")}`;
+/** \\wsl.localhost\<distro>\<linux path> (or \\wsl$\...) @param {string} distro @param {string} linuxPath */
+function wslPath(distro, linuxPath, share = "wsl.localhost") {
+  return `\\\\${share}\\${distro}${linuxPath.replace(/\//g, "\\")}`;
+}
+
+/** @typedef {(cmd: string, args: string[], cb: (err: Error | null, out: string) => void) => void} Run */
+/** @type {Run} */
+const runExe = (cmd, args, cb) => { execFile(cmd, args, { timeout: 8000, windowsHide: true, encoding: "buffer" }, (e, out) => cb(e, decode(out))); };
+/** wsl.exe prints UTF-16LE for its own messages (-l) and UTF-8 for programs it runs. @param {any} b */
+function decode(b) {
+  if (!b || !b.length) return "";
+  const buf = Buffer.isBuffer(b) ? b : Buffer.from(String(b));
+  const utf16 = buf.length > 1 && buf[1] === 0;
+  return (utf16 ? buf.toString("utf16le") : buf.toString("utf8")).replace(/^\uFEFF/, "").replace(/\0/g, "");
+}
+/** Distro names from `wsl.exe -l -q`, without Docker's own. @param {string} out */
+const parseDistros = (out) => out.replace(/\0/g, "").split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !/^docker-desktop/i.test(x));
+
+/**
+ * Every WSL distro with a Linux home (no secrets: just where to look). The default distro can be Docker's
+ * (docker-desktop, home /root), so all installed distros are asked, Docker's skipped, the default one first
+ * when it's a real one.
+ * @param {Run} [run]
+ * @returns {Promise<{ distro: string, home: string }[]>}
+ */
+async function findWsl(run = runExe) {
+  /** @returns {Promise<{ distro: string, home: string } | null>} */
+  const ask = (/** @type {string[]} */ pre) => new Promise((resolve) => {
+    run("wsl.exe", [...pre, "-e", "sh", "-c", 'printf "%s\\n%s\\n" "$WSL_DISTRO_NAME" "$HOME"'], (err, out) => {
+      if (err) return resolve(null);
+      const [distro, home] = out.replace(/\0/g, "").split(/\r?\n/).map((x) => x.trim());
+      resolve(distro && home && home.startsWith("/") && !/^docker-desktop/i.test(distro) ? { distro, home } : null);
+    });
+  });
+  /** @type {string[]} */
+  const names = await new Promise((resolve) => run("wsl.exe", ["-l", "-q"], (err, out) => resolve(err ? [] : parseDistros(out))));
+  const found = [await ask([]), ...(await Promise.all(names.map((n) => ask(["-d", n]))))];
+  // the default first, then the rest; one entry per distro; homes under /home before /root
+  const seen = new Set();
+  /** @type {{ distro: string, home: string }[]} */
+  const list = [];
+  for (const w of found) if (w && !seen.has(w.distro)) { seen.add(w.distro); list.push(w); }
+  return list.sort((x, y) => Number(x.home === "/root") - Number(y.home === "/root"));
 }
 
 /**
- * The default WSL distro's name and the Linux user's home folder (no secrets: just where to look).
- * @param {(cmd: string, args: string[], cb: (err: Error | null, out: string) => void) => void} [run]
- * @returns {Promise<{ distro: string, home: string } | null>}
+ * Last resort: ask WSL itself for the key over stdout (kept in memory by the caller; never logged).
+ * @param {string} distro @param {Run} [run] @returns {Promise<string>}
  */
-function findWsl(run = (cmd, args, cb) => { execFile(cmd, args, { timeout: 8000, windowsHide: true }, (e, out) => cb(e, String(out || ""))); }) {
+function readTokenViaWsl(distro, run = runExe) {
   return new Promise((resolve) => {
-    run("wsl.exe", ["-e", "sh", "-c", 'printf "%s\\n%s\\n" "$WSL_DISTRO_NAME" "$HOME"'], (err, out) => {
-      if (err) return resolve(null);
-      const [distro, home] = out.replace(/\0/g, "").split(/\r?\n/).map((x) => x.trim());
-      resolve(distro && home && home.startsWith("/") ? { distro, home } : null);
+    run("wsl.exe", ["-d", distro, "-e", "sh", "-c", `cat "$HOME/.axa/${TOKEN_NAME}"`], (err, out) => {
+      const t = err ? "" : String(out || "").trim();
+      resolve(/^[A-Za-z0-9_-]{16,256}$/.test(t) ? t : "");
     });
   });
 }
@@ -105,4 +148,4 @@ async function readSessions(hub, token, doFetch = fetch) {
   }
 }
 
-module.exports = { DEFAULT_URL, TOKEN_NAME, hubUrl, isHubPage, tokenCandidates, wslPath, findWsl, readToken, readSessions };
+module.exports = { DEFAULT_URL, TOKEN_NAME, hubUrl, isHubPage, tokenCandidates, wslPath, findWsl, parseDistros, decode, readTokenViaWsl, readToken, readSessions };
