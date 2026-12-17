@@ -74,3 +74,12 @@ test("today's hub: chat messages merged with this session's tool events, by time
   assert.deepEqual(items.map((i) => i.kind), ["user", "tools", "assistant"]);
   assert.deepEqual(/** @type {any} */ (items[1]).steps.map((/** @type {any} */ s) => s.summary), ["x.ts", "npm test"]);
 });
+
+test("mergeMessages keeps every message seen once, in time order, the newest when capped", () => {
+  const a = [{ role: "you", text: "one", at: 1 }, { role: "claude", text: "two", at: 2 }];
+  const b = [{ role: "claude", text: "two", at: 2 }, { role: "you", text: "three", at: 3 }];
+  assert.deepEqual(V.mergeMessages(a, b).map((m) => m.text), ["one", "two", "three"]);
+  assert.deepEqual(V.mergeMessages(b, a).map((m) => m.text), ["one", "two", "three"]);
+  assert.deepEqual(V.mergeMessages(a, b, 2).map((m) => m.text), ["two", "three"]);
+  assert.deepEqual(V.mergeMessages(null, [null, { text: "x" }]).map((m) => m.text), ["x"]);
+});

@@ -23,6 +23,8 @@
     panel: { open: false, width: 540, tab: "overview" }, diffMode: "unified", collapsed: new Set(), artifact: null, preview: null, counts: {},
     loaded: false, // the hub's first answer has come in (until then: a skeleton)
     queue: new Map(), flushing: new Set(), lastSent: new Map(), usage: null,
+    history: new Map(), // chat id -> every message seen (today's hub sends only the latest 50)
+    older: new Map(), // session id -> { items: older transcript items, done: no more before them }
   };
   try { for (const [id, list] of JSON.parse(localStorage.getItem("axa.queue") || "[]")) if (Array.isArray(list) && list.length) st.queue.set(String(id), list.map(String)); } catch { /* none */ }
   try { Object.assign(st.panel, JSON.parse(localStorage.getItem("axa.panel") || "{}")); st.diffMode = localStorage.getItem("axa.diff") || "unified"; } catch { /* first run */ }
@@ -291,6 +293,8 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     else {
       const working = !!s && V.statusInfo(s).key === "working";
       const last = st.items[st.items.length - 1];
+      if (st.items.length && st.topNote === "more") parts.push({ key: "top", html: `<div class="top-note"><button class="link" data-older>Show earlier messages</button></div>` });
+      else if (st.items.length && st.topNote === "partial") parts.push({ key: "top", html: `<div class="top-note">AXA sends the latest 50 messages of a chat; the app keeps every one it has seen since. Older history needs the hub's transcript endpoint.</div>` });
       if (!st.items.length && isCommander()) parts.push({ key: "hello", html: helloHtml() });
       else st.items.forEach((/** @type {any} */ it, /** @type {number} */ k) => parts.push({ key: `i${k}`, html: itemHtml(it, working && k === st.items.length - 1 && it.kind === "assistant") }));
       if (working && !(last && last.kind === "assistant")) parts.push({ key: "live", html: `<div class="live"><span class="spark"></span>${esc(s.doing || "Working")}…</div>` });
@@ -316,16 +320,58 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     if (!id || st.view !== "chat") { if (!id) { st.items = []; renderConv(); } return; }
     const s = session();
     let items;
-    const t = await axa.get(`/api/terms/${id}/transcript`);
-    if (t.ok && Array.isArray(t.data)) items = V.fromTranscript(t.data);
-    else if (s && s.chat) {
-      // today's hub: the chat's messages plus this session's tool steps from the event stream
+    const t = await axa.get(`/api/terms/${id}/transcript?limit=${PAGE}`);
+    if (t.ok && Array.isArray(t.data)) {
+      st.hasTranscript = true;
+      const o = st.older.get(id) || { raw: [], done: t.data.length < PAGE };
+      if (!st.older.has(id)) st.older.set(id, o);
+      items = V.fromTranscript([...o.raw, ...t.data]);
+      st.topNote = o.done ? "" : "more";
+    } else if (s && s.chat) {
+      // today's hub: the chat's latest 50 messages, added to every one seen before, plus tool steps from events
       const m = await axa.get(`/api/chats/${s.chat}/messages?limit=50`);
-      items = V.fromMessagesAndEvents(m.ok ? m.data : [], st.events, id);
-    } else items = V.fromMessagesAndEvents([], st.events, id);
+      const all = V.mergeMessages(loadHistory(s.chat), m.ok && Array.isArray(m.data) ? m.data : []);
+      saveHistory(s.chat, all);
+      items = V.fromMessagesAndEvents(all, st.events, id);
+      st.topNote = all.length >= 50 ? "partial" : "";
+    } else { items = V.fromMessagesAndEvents([], st.events, id); st.topNote = ""; }
     if (seq !== loadSeq || id !== st.current) return;
     st.items = items;
     renderConv();
+  }
+  const PAGE = 200;
+  /** Older history, when you scroll to the top (the proposed transcript paging). */
+  let loadingOlder = false;
+  async function loadOlder() {
+    const id = st.current, o = id && st.older.get(id);
+    if (!id || !o || o.done || loadingOlder || st.view !== "chat") return;
+    loadingOlder = true;
+    const first = o.raw[0] || null;
+    const oldest = first ? first.at : Math.min(...st.items.map((/** @type {any} */ x) => x.at || Infinity));
+    const r = isFinite(oldest) ? await axa.get(`/api/terms/${id}/transcript?limit=${PAGE}&before=${Math.floor(oldest)}`) : { ok: false };
+    loadingOlder = false;
+    if (id !== st.current) return;
+    if (!r.ok || !Array.isArray(r.data) || !r.data.length) { o.done = true; st.topNote = ""; renderConv(true); return; }
+    o.raw = [...r.data, ...o.raw];
+    if (r.data.length < PAGE) o.done = true;
+    // keep what you were reading where it was, with the earlier messages above it
+    const sc = $("scroll"), from = sc.scrollHeight - sc.scrollTop;
+    await loadItems();
+    sc.style.scrollBehavior = "auto"; sc.scrollTop = sc.scrollHeight - from; sc.style.scrollBehavior = "";
+  }
+  /** @param {string} chat @returns {any[]} */
+  function loadHistory(chat) {
+    if (st.history.has(chat)) return st.history.get(chat);
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem(`axa.chat.${chat}`) || "[]"); } catch { /* none */ }
+    st.history.set(chat, Array.isArray(list) ? list : []);
+    return st.history.get(chat);
+  }
+  /** @param {string} chat @param {any[]} list */
+  function saveHistory(chat, list) {
+    st.history.set(chat, list);
+    // on disk: the latest 400 of each chat (texts are already clipped by the hub)
+    try { localStorage.setItem(`axa.chat.${chat}`, JSON.stringify(list.slice(-400))); } catch { /* full: memory only */ }
   }
 
   let approvalsAt = 0;
@@ -805,6 +851,14 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     if (b.dataset.q === "edit") { const i = /** @type {HTMLTextAreaElement} */ ($("input")); i.value = text; autosize(); i.focus(); renderComposer(); }
     if (b.dataset.q === "now") { const r = await axa.send(id, text); if (!r.ok) enqueue(id, text); else { st.items = [...st.items, { kind: "user", text }]; renderConv(true); setTimeout(loadItems, 400); } }
   });
+  // scrolling: earlier messages at the top, a way back down when you've scrolled up
+  $("scroll").addEventListener("scroll", () => {
+    const sc = $("scroll"), away = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    $("jump").classList.toggle("on", away > 600 && st.view === "chat");
+    if (sc.scrollTop < 200 && st.topNote === "more") loadOlder();
+  }, { passive: true });
+  $("jump").onclick = () => { const sc = $("scroll"); sc.scrollTo({ top: sc.scrollHeight, behavior: motionOK() ? "smooth" : "auto" }); };
+  $("conv").addEventListener("click", (e) => { if (/** @type {HTMLElement} */ (e.target).closest("[data-older]")) loadOlder(); });
   $("sb-limit").onclick = $("sb-week").onclick = $("sb-cost").onclick = () => { st.panel.tab = "usage"; setPanel(true); };
   $("sb-context").onclick = () => { st.panel.tab = "overview"; setPanel(true); };
   $("sb-agents").onclick = () => (waiting().length ? openInbox() : openCommander());

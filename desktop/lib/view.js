@@ -116,7 +116,26 @@
     }).join(" · ");
   }
 
-  const api = { statusInfo, relTime, projectOf, recents, commander, fromTranscript, fromMessagesAndEvents, groupTools, stepsSummary };
+  /**
+   * Every message seen so far for a chat: today's hub only ever sends the latest 50, so the app keeps the older
+   * ones it has seen. The same message (time, role, text) counts once; the result is in time order.
+   * @param {any[] | null | undefined} kept @param {any[] | null | undefined} fresh @param {number} [max]
+   */
+  function mergeMessages(kept, fresh, max = 2000) {
+    const key = (/** @type {any} */ m) => `${m.at || ""}|${m.role || ""}|${String(m.text || "").slice(0, 300)}`;
+    const seen = new Set(), out = [];
+    for (const m of [...(kept || []), ...(fresh || [])]) {
+      if (!m || typeof m !== "object") continue;
+      const k = key(m);
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(m);
+    }
+    const timed = out.map((m, k) => ({ m, k }));
+    timed.sort((a, b) => (a.m.at || 0) - (b.m.at || 0) || a.k - b.k);
+    return timed.map((x) => x.m).slice(-max);
+  }
+
+  const api = { statusInfo, relTime, projectOf, recents, commander, fromTranscript, fromMessagesAndEvents, mergeMessages, groupTools, stepsSummary };
   if (typeof module === "object" && module.exports) module.exports = api;
   else /** @type {any} */ (root).AXAView = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

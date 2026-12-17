@@ -20,7 +20,7 @@ const READS = [
   /^\/api\/notifications(\?since=\d{1,15})?$/,
   /^\/api\/terms\/[A-Za-z0-9_-]{1,64}\/screen(\?lines=\d{1,3})?$/,
   /^\/api\/terms\/[A-Za-z0-9_-]{1,64}\/diff$/,
-  /^\/api\/terms\/[A-Za-z0-9_-]{1,64}\/transcript$/, // proposed (DESIGN.md); 404 on today's hub
+  /^\/api\/terms\/[A-Za-z0-9_-]{1,64}\/transcript(\?limit=\d{1,3}(&before=\d{1,15})?)?$/, // proposed (DESIGN.md); 404 on today's hub
   /^\/api\/chats\/[0-9a-f-]{8,64}\/messages(\?limit=\d{1,2})?$/,
   // proposed (DESIGN.md, "Right panel" and "Needs you"); 404 on today's hub, and the app then falls back
   /^\/api\/approvals$/,

@@ -185,6 +185,15 @@ the window is narrow, the week, the spend and the labels drop out first. Data: `
 - Each one can be edited (moved back to the message box), sent now, or removed.
 - The queue is kept on this computer (`localStorage`), so it survives a restart of the app.
 
+**Scrolling and history:**
+- The conversation has room under its last message, and its edges fade instead of cutting off. A
+  "Jump to the latest message" button appears once you've scrolled up.
+- Today's hub sends only a chat's latest 50 messages, so the app keeps every message it has seen for each
+  chat: in memory, and the latest 400 on disk (`localStorage`). Scrolling back therefore goes past 50.
+  A note at the top says that older history needs the hub's transcript endpoint.
+- With the proposed `GET /api/terms/:id/transcript?limit=N&before=<ms>` (mocked in the demo hub),
+  scrolling to the top loads the next 200 earlier items and keeps your place.
+
 **Motion:** one set of tokens in `tokens.css`:
 - `--dur-1/2/3` are 120, 180 and 240 ms;
 - `--ease` is a single ease-out curve, and `--spring` is a gentle overshoot for panels and switches;

@@ -435,7 +435,12 @@ function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"
     }
     if ((m = /^GET \/api\/terms\/([\w-]+)\/transcript$/.exec(route))) {
       if (legacy) return json(404, {});
-      return transcripts[m[1]] ? json(200, transcripts[m[1]]) : json(404, { error: "no such session" });
+      // proposed paging: ?limit=N (the latest N), &before=<ms> (the N just before that time)
+      const all = transcripts[m[1]];
+      if (!all) return json(404, { error: "no such session" });
+      const limit = Number(u.searchParams.get("limit")) || 0, before = Number(u.searchParams.get("before")) || 0;
+      const upto = before ? all.filter((i) => (i.at || 0) < before) : all;
+      return json(200, limit ? upto.slice(-limit) : upto);
     }
     if ((m = /^GET \/api\/terms\/([\w-]+)\/(overview|images|artifacts|previews)$/.exec(route))) {
       const s = find(m[1]);

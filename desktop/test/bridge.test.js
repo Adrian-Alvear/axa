@@ -5,7 +5,7 @@ const { createBridge, followEvents, readable, fileType } = require("../lib/bridg
 const { createDemoHub } = require("../scripts/demo-hub.js");
 
 test("the page may read only the allowlisted, read-only paths", () => {
-  for (const p of ["/api/terms", "/api/projects", "/api/usage", "/api/terms/t3/diff", "/api/terms/t3/screen?lines=60", "/api/terms/t3/transcript", "/api/chats/0f9c2c1e-aaaa-4bbb-8ccc-123456789abc/messages?limit=50", "/api/notifications?since=123"]) assert.ok(readable(p), p);
+  for (const p of ["/api/terms", "/api/projects", "/api/usage", "/api/terms/t3/diff", "/api/terms/t3/screen?lines=60", "/api/terms/t3/transcript", "/api/terms/t3/transcript?limit=200", "/api/terms/t3/transcript?limit=200&before=1765000000000", "/api/chats/0f9c2c1e-aaaa-4bbb-8ccc-123456789abc/messages?limit=50", "/api/notifications?since=123"]) assert.ok(readable(p), p);
   for (const p of ["/api/terms/t3/input", "/api/notifications/clear", "/api/terms/../x", "/events", "http://evil/api/terms", "/api/terms?x=1", "/api/terms/t3/screen?lines=60&x=1", "/roster", 42, null]) assert.ok(!readable(p), String(p));
 });
 
