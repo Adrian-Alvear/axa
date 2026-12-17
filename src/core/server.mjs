@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { expand, files, inHome, pluginRoot, port, srcDir } from "../paths.mjs";
+import { expand, files, inAllowed, pluginRoot, port, srcDir } from "../paths.mjs";
 import { activity, historyLines, logEvent, onChatSeen, speechEvent, onCommanderReply, onLine, runsSince, setAgentFacts, startTail, statusOf } from "./events.mjs";
 import * as V from "./voice.mjs";
 import * as S from "./sessions.mjs";
@@ -402,7 +402,7 @@ const routes = [
       if (!p) return [404, { error: `No project called "${b.project}". Known: ${ps.map((x) => x.name).join(", ") || "none"}` }];
       cwd = p.path;
     }
-    if (!cwd || !inHome(cwd) || !existsSync(cwd)) return [400, { error: "Give a project, or a folder in your home folder (cwd)." }];
+    if (!cwd || !inAllowed(cwd) || !existsSync(cwd)) return [400, { error: "Give a project, or a folder in your home folder (cwd)." }];
     return [200, startMilestone({ cwd, base: b.base || undefined, goal: b.goal, source: b.source === "cli" ? "cli" : "commander" })];
   }],
   // the daily brief, now (`axa brief now`): doesn't change when the daily one goes out

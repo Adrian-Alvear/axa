@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { dangerousShell } from "../../lib/safety.mjs";
-import { expand, files, home, inHome, pluginRoot } from "../paths.mjs";
+import { expand, files, home, inAllowed, inHome, pluginRoot } from "../paths.mjs";
 import { SOCKET, TMUX_CONF, tmuxEnv } from "./tmux-client.mjs";
 import { safe } from "./text.mjs";
 import { gitInfo, diffOf, makeWorktree, removeWorktree } from "./git.mjs";
@@ -308,7 +308,7 @@ const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return 
 export const commanderDir = () => { const d = join(home, "commander"); try { mkdirSync(d, { recursive: true, mode: 0o700 }); } catch {} return d; };
 
 // mode: claude | axa (the commander) | shell. resume: a chat id to continue. worktree: true or a name.
-export function createSession({ cwd, mode = "claude", cols = 100, rows = 30, resume, worktree, name }) {
+export function createSession({ cwd, mode = "claude", cols = 100, rows = 30, resume, worktree, name, base }) {
   if (!hasTmux) throw new Error("AXA needs tmux: install it (sudo apt install tmux / brew install tmux) and try again");
   if (!["claude", "axa", "shell"].includes(mode)) throw new Error("mode must be claude, axa or shell");
   if (resume !== undefined && resume !== null && !CHAT_ID.test(String(resume))) throw new Error("not a chat id");
@@ -316,9 +316,9 @@ export function createSession({ cwd, mode = "claude", cols = 100, rows = 30, res
   // folder itself, so a commander there would ask again every time. (Resuming a chat keeps its folder.)
   const cmdDir = mode === "axa" && !resume ? commanderDir() : null;
   let dir = cmdDir || expand(cwd || homedir());
-  if (!(cmdDir || inHome(dir)) || !isDir(dir)) throw new Error("cwd must be an existing folder in your home folder");
+  if (!(cmdDir || inAllowed(dir)) || !isDir(dir)) throw new Error("cwd must be an existing folder in your home folder");
   let wt = null;
-  if (worktree && mode !== "axa") { wt = makeWorktree(dir, worktree); dir = wt.path; }
+  if (worktree && mode !== "axa") { wt = makeWorktree(dir, worktree, base); dir = wt.path; }
   const id = randomUUID().slice(0, 8);
   const label = typeof name === "string" && name.trim() ? name.trim().slice(0, 40) : wt?.name;
   return summary(launch({ id, cwd: dir, mode, cols, rows, resume: resume || null, created: Date.now(), name: label, worktree: wt ? { repo: wt.repo, path: wt.path, branch: wt.branch } : undefined }));

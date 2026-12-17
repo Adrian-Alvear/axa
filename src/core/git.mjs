@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { execFile, spawnSync } from "node:child_process";
-import { inHome } from "../paths.mjs";
+import { inAllowed } from "../paths.mjs";
 import { cleanEnv } from "./env.mjs";
 import { safe } from "./text.mjs";
 
@@ -87,18 +87,19 @@ export function excludeLocally(repo, pattern) {
 // <repo>/.claude/worktrees/<name> on branch axa/<name> (the folder Claude Code itself uses), inside the
 // repo so the folder trust you gave the repo applies, and hidden from the main checkout's status.
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
-export function makeWorktree(dir, want) {
+// base: the branch or commit a new branch starts from (default HEAD)
+export function makeWorktree(dir, want, base = "HEAD") {
   const name = (typeof want === "string" && want.trim() ? want : `goal-${new Date().toISOString().slice(5, 16).replace(/[-T:]/g, "")}`)
     .toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   if (!name) throw new Error("worktree name must have letters or digits");
   const top = gitSync(dir, "rev-parse", "--show-toplevel");
   if (top.status !== 0) throw new Error(`${dir} isn't a git repository, so it can't have a worktree`);
   const repo = top.stdout.trim();
-  if (!inHome(repo)) throw new Error("the repository must be in your home folder");
+  if (!inAllowed(repo)) throw new Error("the repository must be in your home folder");
   const path = join(repo, ".claude", "worktrees", name), branch = `axa/${name}`;
   if (!isDir(path)) {
     const hasBranch = gitSync(repo, "rev-parse", "--verify", "-q", `refs/heads/${branch}`).status === 0;
-    const r = hasBranch ? gitSync(repo, "worktree", "add", path, branch) : gitSync(repo, "worktree", "add", "-b", branch, path, "HEAD");
+    const r = hasBranch ? gitSync(repo, "worktree", "add", path, branch) : gitSync(repo, "worktree", "add", "-b", branch, path, base || "HEAD");
     if (r.status !== 0) throw new Error(`couldn't create the worktree: ${(r.stderr || "").trim()}`);
   }
   excludeLocally(repo, "/.claude/worktrees/");

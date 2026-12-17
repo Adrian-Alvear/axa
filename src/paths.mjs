@@ -34,6 +34,10 @@ export const inHome = (p) => {
   const rel = relative(homedir(), p);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 };
+// Folders sessions may work in: the home folder, plus AXA_EXTRA_ROOTS (absolute folders, ":"-separated) when
+// the daemon was started with it, e.g. a test hub's throwaway repos. Only whoever starts the daemon sets it.
+export const extraRoots = () => String(process.env.AXA_EXTRA_ROOTS || "").split(":").filter((r) => isAbsolute(r) && resolve(r) !== "/").map((r) => resolve(r));
+export const inAllowed = (p) => inHome(p) || extraRoots().some((r) => { const rel = relative(r, p); return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)); });
 export const tilde = (p) => (inHome(p) ? "~" + p.slice(homedir().length) : p);
 
 export const isWsl = () => {

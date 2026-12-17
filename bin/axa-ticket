@@ -1,0 +1,30 @@
+#!/usr/bin/env node
+// axa-ticket: how a ticket's worker reports to the hub, from inside its own worktree.
+//   axa-ticket update T-12 --status in_review --log "what changed; checks: PASS"
+//   axa-ticket show
+// It never talks to the hub (workers can't reach its token): it appends one JSON line to
+// <worktree>/.axa-ticket/updates.jsonl, which the hub reads and applies to this ticket only.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+const WORKER = ["in_progress", "needs_you", "in_review", "failed"];
+const [cmd, ...rest] = process.argv.slice(2);
+const opt = (name) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
+const die = (m) => { console.error(`axa-ticket: ${m}`); process.exit(1); };
+
+const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+const root = top.status === 0 ? top.stdout.trim() : process.cwd();
+const dir = join(root, ".axa-ticket");
+if (!existsSync(join(dir, "ticket.json"))) die("this folder isn't a ticket's worktree (no .axa-ticket/ticket.json)");
+const ticket = JSON.parse(readFileSync(join(dir, "ticket.json"), "utf8"));
+
+if (cmd === "show") { console.log(readFileSync(join(dir, "BRIEF.md"), "utf8")); process.exit(0); }
+if (cmd !== "update") die('usage: axa-ticket update <id> [--status in_progress|needs_you|in_review|failed] [--log "..."] | axa-ticket show');
+const id = rest[0] && !rest[0].startsWith("--") ? rest[0].toUpperCase().replace(/^T-?/, "T-") : ticket.id;
+if (id !== ticket.id) die(`this worktree is ticket ${ticket.id}, not ${id}`);
+const status = opt("status"), log = opt("log");
+if (status && !WORKER.includes(status)) die(`--status must be one of ${WORKER.join(", ")} ("done" is set by the integrator once your branch is merged and checked)`);
+if (!status && !log) die("nothing to update: give --status and/or --log");
+appendFileSync(join(dir, "updates.jsonl"), JSON.stringify({ at: Date.now(), ...(status ? { status } : {}), ...(log ? { log: String(log).slice(0, 500) } : {}) }) + "\n");
+console.log(`${ticket.id}: ${status ? `status ${status}` : "noted"}${log ? ` · ${log.slice(0, 80)}` : ""} (the hub picks it up within a few seconds)`);
