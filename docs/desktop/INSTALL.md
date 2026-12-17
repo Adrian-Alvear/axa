@@ -1,4 +1,4 @@
-# Install AXA (v2.3)
+# Install AXA (v3.0)
 
 1. **No need to quit AXA first.** The installer asks a running AXA to quit, waits a few seconds, and ends
    it if it's still there (also an old portable copy). Updating from v2.2 may take those few seconds,
@@ -21,6 +21,16 @@
 
 **Uninstall:** Windows Settings → Apps → Installed apps → AXA → Uninstall. Your settings stay in
 `%APPDATA%\AXA`.
+
+**New in v3.0:**
+- **Team** (side panel, the first tab when you're in the AXA chat): every session at a glance, grouped by
+  what needs you, what's working and what's done, with what each is doing now, its goal, model, today's
+  usage, its helper agents and handoffs. Click a row to open that chat.
+- **Previews**: a desktop or phone width, a reload when the session changes files, and **Select**: click an
+  element in the page and say what should change; the session gets the request with a precise reference
+  and a screenshot of the element.
+- Screenshots, artifacts, previews and the full chat history need AXA's matching hub update; until it's
+  merged, those tabs say so, as before.
 
 **New in v2.3:**
 - **Model picker**: the button left of Send shows the chat's model (e.g. "Opus 5.5 · medium"). Choose

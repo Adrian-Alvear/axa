@@ -268,6 +268,39 @@ against the live hub on 2026-12-17.
   older or equal version starting just shows the running window, as before. v2.2 doesn't know this
   handshake, so updating from v2.2 relies on the installer's forced fallback.
 
+## v3: the hub's session endpoints, the Team overview, live previews
+
+**Hub additions** (this branch's copy of the hub, `src/core/`; tested on a separate test hub, port 4761, scratch AXA home):
+
+| Endpoint | What | Module |
+| --- | --- | --- |
+| `GET /api/terms/:id/transcript?limit=N&before=<ms>` | the whole conversation as typed items (user, assistant, thinking, tool with summary, result, error; system notes), paged back by time; read incrementally from Claude Code's transcript, request blobs and helpers' sidechains skipped | `transcript.mjs` |
+| `GET /api/terms/:id/images` | images the session wrote, named, or saved under shots/, screenshots/, dist/, reports/, out/ since it started; PNG size; before/after (old/new) pairs by name | `session-files.mjs` |
+| `GET /api/terms/:id/artifacts` | the same, for markdown, HTML, PDF, images, installers and packages, with why each is listed | `session-files.mjs` |
+| `GET /api/terms/:id/file?path=` | the bytes of one listed file: read-only, only a path the list returns, its real path inside the session's own folder (worktree, else cwd), no .git or node_modules, at most 64 MB; HTML and SVG get a sandbox CSP | `session-files.mjs`, `server.mjs` |
+| `GET /api/terms/:id/previews` | localhost servers the session runs: its pane's process tree, or any process carrying its `AXA_TERMINAL_ID` (Claude Code detaches `&` commands, so a dev server leaves the tree); never AXA's port | `previews.mjs` |
+| `GET /api/terms/:id/overview` | goal (a /goal, else the first request), plan (the latest to-do list), checks (typecheck, lint, tests, build commands and whether they failed), files changed against HEAD, tokens, cost | `overview.mjs` |
+| `/events` named events | `event: transcript` {session, items} (new items, every 1.5 s) and `event: files` {session, images, artifacts, previews} (when they change, every 10 s); polled only while someone listens. The web console's `onmessage` never sees named events, so it's unchanged. | `server.mjs` |
+
+Path safety is tested (`test/session-files.test.mjs`): `..`, absolute paths outside, symlinks out (file and folder), `.git`, `node_modules`, NUL bytes, folders, unlisted files and a symlink the session names are all refused.
+
+**Team overview** (panel tab, the commander's default; `shots/v3/23-team-overview-*.png`, `24-team-filtered-*`):
+- every session grouped Needs you, Working, Failed, Done, Idle (done over 2 h ago, or never given work), Ended; counts on top ("2 working · 3 need you · 1 failed");
+- per row: name, project, a handoff chip (A → B), what it's doing now (the hub's `doing`), time on the current step (since its last event), goal and plan progress (from `/overview`, refreshed at most once a minute), model, tokens today and their estimated cost; hover for its last report, click to open it;
+- nested beneath: its **Tickets** (room for axa/tickets: `tickets: [{ id, title, status }]` per session, as docs/tickets/DESIGN.md will define) and its helper agents (`helpers`: type, what it does, running for / done);
+- Handoffs (`GET /api/chains`) listed at the end; a project filter;
+- motion: rows glide to their new group (FLIP), a row whose status changed flashes once, new rows rise in, the working dot breathes; all off with reduced motion.
+- The panel remembers one tab for the commander (Team) and one for sessions (Overview).
+
+**Live previews** (Stage 2, built but not yet tried by hand against a real dev server):
+- the Previews tab follows the hub's `files` event, and reloads the page when the session edits files (a dev server with hot reload does it anyway);
+- Desktop / Phone (390 px) width (`shots/v3/25-preview-phone-width-*`);
+- **Select**: the main process runs a picker inside the preview frame (found by origin; it's cross-origin, so the page can't), which outlines the element under the pointer. A click picks it, and the page's own handlers never see the click; Esc stops. The app crops the element from the window into `<userData>/picks` (the latest 40), and a small composer shows the crop, selector, text, role and box. Send types one message into that session: the request, then the page URL, CSS selector, element and text, role, box and viewport, and the crop's path as the session sees it (`/mnt/c/...` from Windows). It queues if the session is busy.
+
+**Deferred** (Adrian's call, 2026-12-17: tickets first): project pages and the daily brief (Stage 3) and approvals on the phone (Stage 4, PHONE.md).
+
+**For the merge into the live hub** (one careful review): `server.mjs` (new routes, the `file` route before the route table, the `/events` listener set and two pollers), `sessions.mjs` (`panePid`), `claude-data.mjs` (`chatFile`), and the four new modules. Nothing existing changed behaviour; `npm run check` passes (454 tests).
+
 ## Look and feel: AXA's own identity
 
 ### Colour tokens
@@ -343,7 +376,7 @@ and start. Files go through `axa-file:` as described above.
 
 ## Proposed hub API additions (all mocked in the demo hub)
 
-1. **`GET /api/terms/:id/transcript`**: the whole conversation as typed items:
+1. **Done in v3:** **`GET /api/terms/:id/transcript`**: the whole conversation as typed items:
    `[{type:"user"|"assistant"|"thinking"|"tool"|"system", text?, tool?, summary?, result?, at}]`.
    Today's messages endpoint has text only, at most 50 messages, clipped to 4000 characters.
 2. **Streaming**: a `TranscriptDelta` event on `/events`, so replies stream instead of being polled.
@@ -360,15 +393,15 @@ and start. Files go through `axa-file:` as described above.
    screen.
 9. **Answer with a reason**: `POST /api/terms/:id/answer {n, label, reason}`, so declining with
    instructions is one step. Today the app answers "No" and then sends the reason as a message.
-10. **`GET /api/terms/:id/overview`**: goal, plan steps (from the session's to-do list), files touched,
+10. **Done in v3:** **`GET /api/terms/:id/overview`**: goal, plan steps (from the session's to-do list), files touched,
     checks run (from hook events: test, lint and build commands with their exit codes), tokens and cost.
-11. **`GET /api/terms/:id/images`** and **`GET /api/terms/:id/artifacts`**: the session's images and
+11. **Done in v3:** **`GET /api/terms/:id/images`** and **`GET /api/terms/:id/artifacts`**: the session's images and
     the files it produced. The hub decides what counts:
     - images in `shots/` or `screenshots/`, and images referenced in the transcript;
     - artifacts written under `dist/`, `reports/` or `out/`, or named by the session.
-12. **`GET /api/terms/:id/file?path=`**: the bytes of one listed file, read-only. Only for paths the two
+12. **Done in v3:** **`GET /api/terms/:id/file?path=`**: the bytes of one listed file, read-only. Only for paths the two
     lists above returned, inside the session's folder or worktree, with a size cap.
-13. **`GET /api/terms/:id/previews`**: loopback URLs the session's processes listen on, with a title.
+13. **Done in v3:** **`GET /api/terms/:id/previews`**: loopback URLs the session's processes listen on, with a title.
 14. **Usage limits**: done in the live hub as `limits:{five_hour:{pct,resets_at},seven_day:{…},age_ms}`;
     the app reads it. Proposed: also a `label` per window for the UI.
 15. **Model, effort and context per session** in `GET /api/terms`: `model` (id), `effort`, and
