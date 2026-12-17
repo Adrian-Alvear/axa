@@ -4,7 +4,7 @@
 // page (window.AXAView) and Node (tests).
 "use strict";
 (function (root) {
-  /** @typedef {{ id: string, name?: string, mode?: string, status?: string, alive?: boolean, cwd?: string, created?: number, last_event_at?: number, doing?: string, worktree?: { repo?: string }, chat?: string | null }} Session */
+  /** @typedef {{ id: string, name?: string, mode?: string, status?: string, alive?: boolean, cwd?: string, created?: number, last_event_at?: number, doing?: string, worktree?: { repo?: string }, chat?: string | null, idle_seconds?: number, last_report?: string, usage?: { tokens?: number, cost?: number, days?: Record<string, { input?: number, output?: number }> } | null }} Session */
   /** @typedef {{ kind: "user" | "assistant" | "system", text: string, at?: number } | { kind: "thinking", text: string, at?: number } | { kind: "tools", steps: { tool: string, summary: string, result?: string, at?: number }[], at?: number }} Item */
 
   const STATUS = {
@@ -214,7 +214,63 @@
     return out;
   }
 
-  const api = { statusInfo, relTime, projectOf, recents, commander, fromTranscript, fromMessagesAndEvents, mergeMessages, groupTools, stepsSummary, MODELS, EFFORTS, modelInfo, parseStatusLine, limitsOf };
+  // ---------- the team overview ----------
+  /** "42s", "4m", "1h 5m" @param {number} ms */
+  function dur(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.round(s / 60)}m`;
+    const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+  /** A session's place in the team overview: needs, working, failed, done, idle or exited. @param {Session} s @param {number} [now] */
+  function teamKey(s, now = Date.now()) {
+    const k = statusInfo(s).key;
+    if (k !== "done") return k;
+    // finished a while ago, or never given anything: idle
+    return s.status === "ready" || (Number(s.idle_seconds) || 0) > 2 * 3600 || (!s.last_report && !s.last_event_at) || now - (Number(s.last_event_at) || 0) > 2 * 3600_000 ? "idle" : "done";
+  }
+  const TEAM_GROUPS = /** @type {const} */ ([["needs", "Needs you"], ["working", "Working"], ["failed", "Failed"], ["done", "Done"], ["idle", "Idle"], ["exited", "Ended"]]);
+  /**
+   * Sessions grouped for the team overview, in that order (empty groups left out), and the counts line.
+   * @param {Session[]} sessions @param {{ project?: string | null, projects?: { name: string, path: string }[], now?: number }} [o]
+   */
+  function teamGroups(sessions, { project = null, projects = [], now = Date.now() } = {}) {
+    const list = (sessions || []).filter((s) => s && (!project || projectOf(s, projects) === project));
+    const groups = TEAM_GROUPS.map(([key, label]) => ({ key, label, sessions: list.filter((s) => teamKey(s, now) === key).sort((a, b) => (Number(b.last_event_at) || b.created || 0) - (Number(a.last_event_at) || a.created || 0)) })).filter((g) => g.sessions.length);
+    const n = (/** @type {string} */ k) => (groups.find((g) => g.key === k) || { sessions: [] }).sessions.length;
+    const counts = [[n("working"), "working"], [n("needs"), "need you"], [n("failed"), "failed"], [n("done"), "done"], [n("idle"), "idle"]].filter(([c]) => c).map(([c, w]) => `${c} ${c === 1 && w === "need you" ? "needs you" : w}`).join(" · ");
+    return { groups, counts };
+  }
+  /** Tokens a session used today (its usage per local day). @param {Session} s @param {Date} [d] */
+  function tokensToday(s, d = new Date()) {
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const t = s && s.usage && s.usage.days && s.usage.days[day];
+    return t ? (Number(t.input) || 0) + (Number(t.output) || 0) : 0;
+  }
+
+  // ---------- click-to-edit in a preview ----------
+  /**
+   * The message a picked element is sent as: the request, then a precise reference to the element.
+   * @param {{ url: string, title?: string, selector: string, tag: string, text?: string, role?: string, rect: { x: number, y: number, width: number, height: number }, viewport?: { width: number, height: number }, image?: string }} p
+   * @param {string} request @param {string} [imagePath] where the session can read the element's screenshot
+   */
+  function pickMessage(p, request, imagePath = "") {
+    const r = p.rect || { x: 0, y: 0, width: 0, height: 0 }, n = (/** @type {number} */ v) => Math.round(Number(v) || 0);
+    const text = String(p.text || "").replace(/\s+/g, " ").trim();
+    return [
+      String(request || "").trim() || "Change this element.",
+      "",
+      "The element I mean (picked in AXA's preview):",
+      `- Page: ${p.url}${p.title ? ` ("${String(p.title).slice(0, 80)}")` : ""}`,
+      `- CSS selector: ${p.selector}`,
+      `- Element: <${p.tag}>${text ? ` "${text.slice(0, 120)}"` : ""}${p.role ? ` (role: ${p.role})` : ""}`,
+      `- Box: ${n(r.width)}×${n(r.height)} px at x ${n(r.x)}, y ${n(r.y)}${p.viewport ? ` in a ${n(p.viewport.width)}×${n(p.viewport.height)} viewport` : ""}`,
+      ...(imagePath ? [`- Screenshot of it: ${imagePath}`] : []),
+    ].join("\n");
+  }
+
+  const api = { statusInfo, relTime, projectOf, recents, commander, fromTranscript, fromMessagesAndEvents, mergeMessages, groupTools, stepsSummary, MODELS, EFFORTS, modelInfo, parseStatusLine, limitsOf, dur, teamKey, teamGroups, tokensToday, pickMessage };
   if (typeof module === "object" && module.exports) module.exports = api;
   else /** @type {any} */ (root).AXAView = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

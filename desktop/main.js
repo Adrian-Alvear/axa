@@ -15,6 +15,7 @@ const hubApi = require("./lib/hub.js");
 const status = require("./lib/status.js");
 const { iconPng, defaultLogo } = require("./lib/icons.js");
 const { createBridge, followEvents } = require("./lib/bridge.js");
+const picker = require("./lib/picker.js");
 const { linkInArgs, parseLink } = require("./lib/deeplink.js");
 
 const APP_ID = "dev.axa.desktop";
@@ -194,6 +195,45 @@ function wireIpc() {
     }
     return settingsView();
   });
+  // click-to-edit in a preview: "Select" runs the picker inside the preview frame (the session's own localhost
+  // page, found by its origin), then crops the picked element from the window and saves it where the session
+  // can read it (<userData>/picks, the latest 40 kept). Only for a loopback page the panel shows.
+  /** @type {Electron.WebFrameMain | null} */ let picking = null;
+  ipcMain.handle("axa:pick", async (e, o) => {
+    if (!ours(e) || !win) return deny;
+    const r = o && o.rect, url = o && o.url;
+    if (!picker.loopbackUrl(url) || !r || ![r.x, r.y, r.width, r.height].every((n) => Number.isFinite(n) && n >= 0 && n < 20000)) return { ok: false, status: 400, error: "bad pick" };
+    const origin = new URL(url).origin;
+    const frame = win.webContents.mainFrame.framesInSubtree.find((f) => f !== win?.webContents.mainFrame && (() => { try { return new URL(f.url).origin === origin; } catch { return false; } })());
+    if (!frame) return { ok: false, status: 404, error: "The preview hasn't loaded yet." };
+    if (picking) picking.executeJavaScript(picker.CANCEL_SOURCE).catch(() => {});
+    picking = frame;
+    /** @type {any} */ let info;
+    try { info = await frame.executeJavaScript(picker.PICKER_SOURCE, true); } catch { return { ok: false, status: 500, error: "Couldn't select in this page." } } finally { if (picking === frame) picking = null; }
+    if (!info || typeof info !== "object" || !info.rect) return { ok: false, status: 204, cancelled: true };
+    // (the highlight is gone; let the frame repaint before the crop)
+    await new Promise((res) => setTimeout(res, 140));
+    const z = win.webContents.getZoomFactor(), pad = 6, er = info.rect;
+    const x0 = Math.max(r.x, r.x + er.x - pad), y0 = Math.max(r.y, r.y + er.y - pad);
+    const x1 = Math.min(r.x + r.width, r.x + er.x + er.width + pad), y1 = Math.min(r.y + r.height, r.y + er.y + er.height + pad);
+    let image = "", file = "";
+    if (x1 - x0 >= 2 && y1 - y0 >= 2) {
+      const img = await win.webContents.capturePage({ x: Math.round(x0 * z), y: Math.round(y0 * z), width: Math.round((x1 - x0) * z), height: Math.round((y1 - y0) * z) });
+      const dir = path.join(app.getPath("userData"), "picks");
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        file = path.join(dir, `pick-${Date.now()}.png`);
+        fs.writeFileSync(file, img.toPNG());
+        const old = fs.readdirSync(dir).filter((f) => /^pick-\d+\.png$/.test(f)).sort().slice(0, -40);
+        for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
+      } catch { file = ""; }
+      const sz = img.getSize();
+      image = (sz.width > 520 ? img.resize({ width: 520 }) : img).toDataURL();
+    }
+    log(`picked an element in a preview (${String(info.tag).slice(0, 20)})`);
+    return { ok: true, status: 200, data: { ...info, image, file: file ? picker.sessionPath(file) : "" } };
+  });
+  ipcMain.on("axa:cancel-pick", (e) => { if (ours(e) && picking) picking.executeJavaScript(picker.CANCEL_SOURCE).catch(() => {}); });
   ipcMain.on("axa:focus", () => { /* (the hub's focus gate could use this: DESIGN.md) */ });
   ipcMain.on("axa:open-external", (e, url) => { if (ours(e)) openOutside(String(url)); });
   ipcMain.on("axa:retry", () => { failures = 0; poll(); });

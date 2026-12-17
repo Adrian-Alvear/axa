@@ -12,7 +12,7 @@
   /** @type {any} */ const LG = W.AXALogo;
   const $ = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
   const esc = MD.esc;
-  const TABS = ["overview", "changes", "screenshots", "artifacts", "previews", "terminal", "usage"];
+  const TABS = ["team", "overview", "changes", "screenshots", "artifacts", "previews", "terminal", "usage"];
   const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}(\/[^\s"'<>]*)?$/;
 
   /** @type {any} */
@@ -20,17 +20,23 @@
     sessions: [], projects: [], current: null, project: null, q: "", events: [], items: [], itemsKey: "", settings: {}, online: false, sending: false,
     view: "chat", // "chat" | "inbox"
     approvals: new Map(), answering: new Set(), errors: new Map(), declining: null, recent: [], focus: null,
-    panel: { open: false, width: 540, tab: "overview" }, diffMode: "unified", collapsed: new Set(), artifact: null, preview: null, counts: {},
+    panel: { open: false, width: 540, tab: "overview", cmdTab: "team", sessionTab: "overview" }, diffMode: "unified", collapsed: new Set(), artifact: null, preview: null, counts: {},
     loaded: false, // the hub's first answer has come in (until then: a skeleton)
     queue: new Map(), flushing: new Set(), lastSent: new Map(), usage: null,
     history: new Map(), // chat id -> every message seen (today's hub sends only the latest 50)
     line: new Map(), // session id -> what its status line says (model, effort, context, limits)
     switching: new Map(), // session id -> { model, effort, at }: a model change on its way
     older: new Map(), // session id -> { items: older transcript items, done: no more before them }
+    goals: new Map(), // session id -> { goal, done, total, at }: the team overview's goals (from /overview)
+    links: [], teamProject: "", // handoffs between sessions (GET /api/chains); the team overview's project filter
+    previewWidth: "desktop", selecting: false, pick: null, // the preview's width; Select mode; the picked element
   };
   try { for (const [id, list] of JSON.parse(localStorage.getItem("axa.queue") || "[]")) if (Array.isArray(list) && list.length) st.queue.set(String(id), list.map(String)); } catch { /* none */ }
   try { Object.assign(st.panel, JSON.parse(localStorage.getItem("axa.panel") || "{}")); st.diffMode = localStorage.getItem("axa.diff") || "unified"; } catch { /* first run */ }
   if (!TABS.includes(st.panel.tab)) st.panel.tab = "overview";
+  if (!TABS.includes(st.panel.cmdTab)) st.panel.cmdTab = "team";
+  if (!TABS.includes(st.panel.sessionTab)) st.panel.sessionTab = "overview";
+  try { st.previewWidth = localStorage.getItem("axa.previewWidth") === "phone" ? "phone" : "desktop"; } catch { /* first run */ }
 
   const session = () => st.sessions.find((/** @type {any} */ s) => s.id === st.current) || null;
   const find = (/** @type {string} */ id) => st.sessions.find((/** @type {any} */ s) => s.id === id) || null;
@@ -67,6 +73,9 @@
     folder: '<svg viewBox="0 0 20 20"><path d="M3 6.5A1.5 1.5 0 014.5 5h3l1.5 2h6.5A1.5 1.5 0 0117 8.5v6a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 013 14.5z"/></svg>',
     back: '<svg viewBox="0 0 20 20"><path d="M12 5l-5 5 5 5"/></svg>',
     reload: '<svg viewBox="0 0 20 20"><path d="M15.5 9.5a5.5 5.5 0 11-1.7-4M15.5 4v3.5H12"/></svg>',
+    monitor: '<svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="9.5" rx="1.5"/><path d="M7.5 16.5h5M10 13.5v3"/></svg>',
+    phone: '<svg viewBox="0 0 20 20"><rect x="6" y="2.5" width="8" height="15" rx="2"/><path d="M9 15h2"/></svg>',
+    cursor: '<svg viewBox="0 0 20 20"><path d="M5 3.5l10 5.2-4.3 1.2-1.6 4.4z"/><path d="M10.8 10l3.7 3.7"/></svg>',
     external: '<svg viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M14 12v3.5a.5.5 0 01-.5.5h-9a.5.5 0 01-.5-.5v-9a.5.5 0 01.5-.5H8"/></svg>',
     compare: '<svg viewBox="0 0 20 20"><rect x="3" y="4" width="6" height="12" rx="1.5"/><rect x="11" y="4" width="6" height="12" rx="1.5"/></svg>',
     left: '<svg viewBox="0 0 20 20"><path d="M12.5 5l-5 5 5 5"/></svg>',
@@ -389,8 +398,12 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     renderConv();
   }
 
+  /** The panel tab for a chat: the commander's (Team by default) or the sessions' (Overview by default). @param {string | null} id */
+  function tabFor(id) { const s = id ? find(id) : null; return !s || s.mode === "axa" ? st.panel.cmdTab : st.panel.sessionTab; }
   function open(/** @type {string | null} */ id) {
-    st.view = "chat"; st.current = id;
+    if (st.selecting) axa.cancelPick();
+    st.pick = null;
+    st.view = "chat"; st.current = id; st.panel.tab = tabFor(id);
     st.items = []; st.itemsKey = ""; st.declining = null; st.artifact = null; st.preview = null;
     $("compose-wrap").hidden = false;
     $("conv").classList.add("dim");
@@ -402,7 +415,7 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   function openCommander() {
     const c = V.commander(st.sessions);
     if (c) return open(c.id);
-    st.view = "chat"; st.current = null; st.items = []; st.itemsKey = ""; $("compose-wrap").hidden = false; renderSide(); renderTop(); renderConv(true); renderQueue(); renderStatus(); renderPanel(true);
+    st.view = "chat"; st.current = null; st.panel.tab = st.panel.cmdTab; st.items = []; st.itemsKey = ""; $("compose-wrap").hidden = false; renderSide(); renderTop(); renderConv(true); renderQueue(); renderStatus(); renderPanel(true);
   }
   function openInbox() {
     st.view = "inbox"; st.declining = null; st.itemsKey = "";
@@ -573,14 +586,14 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     const live = () => seq === panelSeq && panelSession() === s && st.panel.tab === tab;
     /** @param {string} html @param {boolean} [flush] */
     const put = (html, flush = false) => { if (!live()) return; body.classList.toggle("flush", flush); body.innerHTML = html; };
-    if (!s) return put(st.view === "inbox" ? emptyState(I.inbox, "Nothing selected", "Pick a request in the list to see that session's details here.") : emptyState(I.list, "No session yet", "Start a chat with AXA, or open a session from Recents, to see its details here."));
+    if (!s && tab !== "team") return put(st.view === "inbox" ? emptyState(I.inbox, "Nothing selected", "Pick a request in the list to see that session's details here.") : emptyState(I.list, "No session yet", "Start a chat with AXA, or open a session from Recents, to see its details here."));
     try {
       await /** @type {any} */ (PANEL)[tab](s, put, live);
     } catch (e) { put(emptyState(I.info, "Couldn't show this", String(/** @type {any} */ (e).message || e))); }
   }
 
   async function loadCounts(/** @type {any} */ s) {
-    if (!s) { st.counts = {}; paintCounts(); return; }
+    if (!s) { st.counts = { team: teamCount() }; paintCounts(); return; }
     const id = s.id;
     const [d, im, ar, pv] = await Promise.all([axa.get(`/api/terms/${id}/diff`), axa.get(`/api/terms/${id}/images`), axa.get(`/api/terms/${id}/artifacts`), axa.get(`/api/terms/${id}/previews`)]);
     if (panelSession() !== s) return;
@@ -589,6 +602,7 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
       screenshots: im.ok && Array.isArray(im.data) ? im.data.length : 0,
       artifacts: ar.ok && Array.isArray(ar.data) ? ar.data.length : 0,
       previews: pv.ok && Array.isArray(pv.data) ? pv.data.length : 0,
+      team: teamCount(),
     };
     paintCounts();
   }
@@ -690,10 +704,35 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     async previews(s, put) {
       const r = await axa.get(`/api/terms/${s.id}/previews`);
       const list = r.ok && Array.isArray(r.data) ? r.data.filter((/** @type {any} */ x) => x && LOOPBACK.test(String(x.url))) : [];
-      if (!list.length) return put(emptyState(I.globe, "Nothing running", "When this session starts a dev server or another local page (for example localhost:3320), it shows here live, with a reload button.", r.ok ? "" : "Needs the hub's GET /api/terms/:id/previews (proposed)"));
+      if (!list.length) return put(emptyState(I.globe, "Nothing running", "When this session starts a dev server or another local page (for example localhost:3320), it shows here live: it reloads when the session changes files, and Select lets you click an element and ask for a change.", r.ok ? "" : "Needs the hub's GET /api/terms/:id/previews"));
       const cur = list.find((/** @type {any} */ x) => x.url === st.preview) || list[0];
+      // (the same page stays loaded when the list refreshes: only a different page reloads the frame)
+      const frame = /** @type {HTMLIFrameElement | null} */ (document.getElementById("preview-frame"));
+      if (frame && st.preview === cur.url && frame.dataset.session === s.id && frame.dataset.url === cur.url) { paintPreviewBar(); return; }
       st.preview = cur.url;
-      put(`<div class="urlbar"><div class="url" title="${esc(cur.title || "")}"><span class="dot done"></span>${esc(cur.url)}</div>${list.length > 1 ? `<select id="preview-pick" aria-label="Which page">${list.map((/** @type {any} */ x) => `<option value="${esc(x.url)}"${x.url === cur.url ? " selected" : ""}>${esc(x.title || x.url)}</option>`).join("")}</select>` : ""}<button class="icon-btn" id="preview-reload" title="Reload">${I.reload}</button><button class="icon-btn" data-external="${esc(cur.url)}" title="Open in your browser">${I.external}</button></div><iframe class="frame" id="preview-frame" src="${esc(cur.url)}" title="${esc(cur.title || cur.url)}"></iframe>`, true);
+      const phone = st.previewWidth === "phone";
+      put(`<div class="urlbar"><div class="url" title="${esc(cur.title || "")}"><span class="dot done"></span>${esc(cur.url)}</div>${list.length > 1 ? `<select id="preview-pick" aria-label="Which page">${list.map((/** @type {any} */ x) => `<option value="${esc(x.url)}"${x.url === cur.url ? " selected" : ""}>${esc(x.title || x.url)}</option>`).join("")}</select>` : ""}<div class="seg sm" id="preview-width" role="group" aria-label="Width"><button data-width="desktop" class="${phone ? "" : "on"}" title="Desktop width">${I.monitor}</button><button data-width="phone" class="${phone ? "on" : ""}" title="Phone width (390 px)">${I.phone}</button></div><button class="btn sm" id="preview-select" aria-pressed="false" title="Click an element in the page to ask for a change (Esc to stop)">${I.cursor}Select</button><button class="icon-btn" id="preview-reload" title="Reload">${I.reload}</button><button class="icon-btn" data-external="${esc(cur.url)}" title="Open in your browser">${I.external}</button></div><div class="frame-wrap${phone ? " phone" : ""}"><iframe class="frame" id="preview-frame" data-session="${esc(s.id)}" data-url="${esc(cur.url)}" src="${esc(cur.url)}" title="${esc(cur.title || cur.url)}"></iframe><div class="pick-hint" id="pick-hint" hidden>Click an element to pick it · Esc to stop</div></div><div id="pick-card" class="pick-card" hidden></div>`, true);
+      paintPreviewBar(); renderPickCard();
+    },
+
+    async team(_s, put) {
+      loadTeamData();
+      const html = teamHtml();
+      const body = $("panel-body"), prev = body.querySelector(".team");
+      if (prev && prev.getAttribute("data-html") === String(hashOf(html))) return; // nothing changed
+      const before = prev && motionOK() ? new Map([...body.querySelectorAll("[data-team-row]")].map((el) => [/** @type {HTMLElement} */ (el).dataset.teamRow, { top: el.getBoundingClientRect().top, key: /** @type {HTMLElement} */ (el).dataset.k }])) : null;
+      const scroll = body.scrollTop;
+      put(`<div class="team" data-html="${hashOf(html)}">${html}</div>`);
+      body.scrollTop = scroll;
+      if (!before) return;
+      // rows glide to their new place (FLIP); a row whose status changed flashes once
+      for (const el of /** @type {NodeListOf<HTMLElement>} */ (body.querySelectorAll("[data-team-row]"))) {
+        const b = before.get(el.dataset.teamRow);
+        if (!b) { el.classList.add("enter"); continue; }
+        if (b.key !== el.dataset.k) el.classList.add("changed");
+        const dy = b.top - el.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1) el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" });
+      }
     },
 
     async terminal(s, put) {
@@ -715,6 +754,119 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
       sizeBars();
     },
   };
+  // ---------- the team overview ----------
+  const hashOf = (/** @type {string} */ t) => { let h = 0; for (let k = 0; k < t.length; k++) h = (h * 31 + t.charCodeAt(k)) | 0; return h; };
+  function teamCount() { const n = st.sessions.filter((/** @type {any} */ x) => ["working", "needs"].includes(V.teamKey(x))).length; return n || ""; }
+  let teamDataAt = 0;
+  /** Goals (from each session's overview, at most once a minute each) and handoffs: loaded in the background. */
+  async function loadTeamData() {
+    if (Date.now() - teamDataAt < 4000) return;
+    teamDataAt = Date.now();
+    const l = await axa.get("/api/chains");
+    if (l.ok && Array.isArray(l.data)) st.links = l.data;
+    const due = st.sessions.filter((/** @type {any} */ x) => x.alive !== false && x.mode !== "axa" && Date.now() - ((st.goals.get(x.id) || {}).at || 0) > 60_000).slice(0, 6);
+    await Promise.all(due.map(async (/** @type {any} */ x) => {
+      const r = await axa.get(`/api/terms/${x.id}/overview`);
+      const o = r.ok && r.data ? r.data : {};
+      const steps = Array.isArray(o.steps) ? o.steps : [];
+      st.goals.set(x.id, { goal: String(o.goal || ""), done: steps.filter((/** @type {any} */ y) => y.state === "done").length, total: steps.length, at: Date.now() });
+    }));
+    if (st.panel.open && st.panel.tab === "team") renderPanel();
+  }
+  function teamHtml() {
+    const projects = [...new Set(st.sessions.map((/** @type {any} */ x) => V.projectOf(x, st.projects)).filter(Boolean))].sort();
+    if (st.teamProject && !projects.includes(st.teamProject)) st.teamProject = "";
+    const { groups, counts } = V.teamGroups(st.sessions, { project: st.teamProject || null, projects: st.projects });
+    const usage = st.usage && Array.isArray(st.usage.sessions) ? st.usage.sessions : [];
+    const now = Date.now();
+    const head = `<div class="tm-head"><div class="tm-counts">${esc(counts || "No sessions yet")}</div>${projects.length > 1 ? `<select id="team-project" aria-label="Filter by project"><option value="">All projects</option>${projects.map((p) => `<option value="${esc(p)}"${p === st.teamProject ? " selected" : ""}>${esc(p)}</option>`).join("")}</select>` : ""}</div>`;
+    const links = st.links.filter((/** @type {any} */ l) => l && l.from && l.to);
+    const linkOut = new Map(links.map((/** @type {any} */ l) => [l.from, l]));
+    const row = (/** @type {any} */ x) => {
+      const key = V.teamKey(x, now), info = V.statusInfo(x), g = st.goals.get(x.id), mo = modelOf(x);
+      const u = usage.find((/** @type {any} */ y) => y.id === x.id) || {};
+      const tok = V.tokensToday(x), totalTok = (x.usage && x.usage.tokens) || u.tokens || 0, cost = (x.usage && x.usage.cost) ?? u.cost;
+      const costToday = cost != null && totalTok ? (cost * tok) / totalTok : null;
+      const label = key === "idle" ? "Idle" : key === "exited" ? "Ended" : info.label;
+      const now1 = key === "working" ? String(x.doing || "Working").replace(/^needs approval · /, "Waiting to run: ") : key === "needs" ? String(x.doing || "Waiting for you").replace(/^needs approval · /, "Waiting to run: ") : x.error || String(x.last_report || "").split("\n")[0] || label;
+      const since = key === "working" ? x.last_event_at || x.turn_start : key === "needs" ? x.wait_since || x.last_event_at : x.last_event_at;
+      const out = linkOut.get(x.id);
+      const helpers = Array.isArray(x.helpers) ? x.helpers.slice(-6) : [];
+      return `<li class="tm-item" data-team-row="${esc(x.id)}" data-k="${key}"><button class="tm-row k-${key}" data-open="${esc(x.id)}" title="${esc(x.last_report ? `Last report: ${String(x.last_report).slice(0, 600)}` : `Open ${x.name}`)}">
+<span class="dot ${info.key === "exited" ? "exited" : key === "idle" ? "idle" : info.key}"></span>
+<span class="tm-main"><span class="tm-name"><b>${esc(x.mode === "axa" ? "AXA (commander)" : x.name || x.id)}</b><span class="tm-proj">${esc(V.projectOf(x, st.projects) || "")}</span>${out ? `<span class="tm-link" title="${esc(out.text || "")}">→ ${esc(out.to_name || out.to)}</span>` : ""}</span>
+<span class="tm-now">${esc(now1)}</span>
+${g && g.goal ? `<span class="tm-goal" title="${esc(g.goal)}"><span class="t">${esc(g.goal)}</span>${g.total ? `<span class="tm-prog"><i data-w="${Math.round((100 * g.done) / g.total)}"></i></span><span class="n">${g.done}/${g.total}</span>` : ""}</span>` : ""}</span>
+<span class="tm-side"><span class="tm-el" title="${key === "working" ? "On this step for" : "Since"}">${since ? esc(V.dur(now - since)) : ""}</span>${mo.model ? `<span>${esc(mo.model.name)}</span>` : ""}<span title="Today: tokens and estimated cost">${tok ? `${esc(kTok(tok))}${costToday != null ? ` · $${costToday.toFixed(2)}` : ""}` : cost != null ? `$${Number(cost).toFixed(2)}` : ""}</span></span></button>
+${helpers.length ? `<ul class="tm-helpers">${helpers.map((/** @type {any} */ h) => `<li class="${h.status === "running" ? "run" : "fin"}"><span class="dot ${h.status === "running" ? "working" : "done"}"></span><b>${esc(String(h.type || "helper").split(":").pop())}</b><span class="d">${esc(h.desc || "")}</span><span class="s">${h.status === "running" ? `running ${esc(V.dur(now - (h.start || now)))}` : esc(h.status || "done")}</span></li>`).join("")}</ul>` : ""}</li>`;
+    };
+    const body = groups.map((/** @type {any} */ gr) => `<section class="tm-group"><h4 class="sec-h">${esc(gr.label)}<span>${gr.sessions.length}</span></h4><ul class="tm-list">${gr.sessions.map(row).join("")}</ul></section>`).join("");
+    const hand = links.length ? `<section class="tm-group"><h4 class="sec-h">Handoffs<span>${links.length}</span></h4><ul class="tm-links">${links.map((/** @type {any} */ l) => `<li><button data-open="${esc(l.from)}">${esc(l.from_name || l.from)}</button><span class="arr">→</span><button data-open="${esc(l.to)}">${esc(l.to_name || l.to)}</button><span class="t">${esc(String(l.text || "").slice(0, 140))}</span></li>`).join("")}</ul></section>` : "";
+    return head + (body || `<p class="panel-note">${st.teamProject ? "No sessions in this project." : "No sessions yet. Ask AXA to start one."}</p>`) + hand;
+  }
+
+  // ---------- previews: width, Select (click-to-edit), reload on change ----------
+  function paintPreviewBar() {
+    const b = document.getElementById("preview-select"), h = document.getElementById("pick-hint");
+    if (b) { b.setAttribute("aria-pressed", String(st.selecting)); b.classList.toggle("on", st.selecting); }
+    if (h) h.hidden = !st.selecting;
+  }
+  async function startPick() {
+    const f = /** @type {HTMLIFrameElement | null} */ (document.getElementById("preview-frame")), s = panelSession();
+    if (!f || !s) return;
+    if (st.selecting) { axa.cancelPick(); return; }
+    st.selecting = true; st.pick = null; renderPickCard(); paintPreviewBar();
+    const r = f.getBoundingClientRect();
+    const res = await axa.pick({ url: f.dataset.url || st.preview, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+    st.selecting = false; paintPreviewBar();
+    if (!res || !res.ok) { if (res && res.error && !res.cancelled) { st.pick = { session: s.id, error: res.error }; renderPickCard(); } return; }
+    st.pick = { session: s.id, ...res.data };
+    renderPickCard();
+    /** @type {HTMLTextAreaElement | null} */ (document.querySelector("#pick-card textarea"))?.focus();
+  }
+  function renderPickCard() {
+    const el = document.getElementById("pick-card");
+    if (!el) return;
+    const p = st.pick, s = p && find(p.session);
+    el.hidden = !p || !s || panelSession() !== s;
+    if (el.hidden) { el.innerHTML = ""; return; }
+    if (p.error) { el.innerHTML = `<div class="pc-head"><b>Couldn't pick</b><span class="sp"></span><button class="icon-btn" data-pick-close title="Close">${I.x}</button></div><p class="panel-note">${esc(p.error)}</p>`; return; }
+    const r = p.rect || {};
+    el.innerHTML = `<div class="pc-head">${I.cursor}<b>${esc(`<${p.tag}>`)}</b><span class="pc-sel" title="${esc(p.selector)}">${esc(p.selector)}</span><span class="sp"></span><button class="icon-btn" data-pick-close title="Cancel (Esc)">${I.x}</button></div>
+<div class="pc-body">${p.image ? `<img class="pc-img" src="${esc(p.image)}" alt="The picked element">` : ""}<dl class="pc-ref">${p.text ? `<dt>Text</dt><dd>${esc(p.text)}</dd>` : ""}${p.role ? `<dt>Role</dt><dd>${esc(p.role)}</dd>` : ""}<dt>Box</dt><dd>${Math.round(r.width)}×${Math.round(r.height)} at ${Math.round(r.x)}, ${Math.round(r.y)}${p.viewport ? ` · ${Math.round(p.viewport.width)} px wide` : ""}</dd><dt>Page</dt><dd>${esc(p.url)}</dd></dl></div>
+<form class="pc-form" id="pick-form"><textarea rows="2" placeholder="What should change? For example: make this bigger" aria-label="What should change"></textarea><div class="pc-actions"><span class="panel-note tight">Sent to ${esc(s.mode === "axa" ? "AXA" : s.name)} with the element's selector, text, box${p.file ? " and a screenshot of it" : ""}.</span><button type="submit" class="btn sm primary">Send</button></div></form>`;
+  }
+  async function sendPick(/** @type {string} */ request) {
+    const p = st.pick, s = p && find(p.session);
+    if (!p || !s) return;
+    const text = V.pickMessage(p, request, p.file || "");
+    st.pick = null; renderPickCard();
+    if (busy(s)) { enqueue(s.id, text); return; }
+    const r = await axa.send(s.id, text);
+    if (!r.ok) enqueue(s.id, text);
+    if (st.current === s.id) loadItems();
+  }
+  /** @type {any} */ let reloadTimer = null;
+  /** The session changed files: reload its preview (dev servers with hot reload do it themselves; plain pages need this). */
+  function reloadPreviewSoon(/** @type {string} */ id) {
+    const s = panelSession();
+    if (!st.panel.open || st.panel.tab !== "previews" || !s || s.id !== id || st.selecting) return;
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => { const f = /** @type {HTMLIFrameElement | null} */ (document.getElementById("preview-frame")); if (f && !st.selecting) f.src = String(f.dataset.url || f.src); }, 900);
+  }
+  /** The hub's named events: new transcript items, and changed files or previews. @param {any} e */
+  function onStream(e) {
+    const id = String(e.session || "");
+    if (e.stream === "transcript") {
+      if (id === st.current && st.view === "chat") loadItems();
+      const items = Array.isArray(e.items) ? e.items : [];
+      if (items.some((/** @type {any} */ i) => i && i.type === "tool" && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(i.tool))) reloadPreviewSoon(id);
+    } else if (e.stream === "files") {
+      const s = panelSession();
+      if (s && s.id === id) { loadCounts(s); if (st.panel.open && ["screenshots", "artifacts", "previews"].includes(st.panel.tab) && !st.artifact) renderPanel(); }
+    }
+  }
+
   // widths come from data-w (no inline styles: the page's CSP allows only its own stylesheet)
   function sizeBars() { document.querySelectorAll("#panel-body [data-w]").forEach((el) => { /** @type {HTMLElement} */ (el).style.width = `${Math.min(100, Number(/** @type {HTMLElement} */ (el).dataset.w) || 0)}%`; }); }
   const extOf = (/** @type {string} */ p) => ((/\.([A-Za-z0-9]{1,6})$/.exec(p) || [])[1] || "").toLowerCase();
@@ -792,7 +944,11 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     if ((el = q("#projects button[data-project]"))) { const p = el.dataset.project || null; st.project = st.project === p ? null : p; renderSide(); return; }
     if ((el = q(".group-head"))) { const g = /** @type {HTMLElement} */ (el.parentElement); g.classList.toggle("closed"); el.setAttribute("aria-expanded", String(!g.classList.contains("closed"))); return; }
     // panel
-    if ((el = q("#tabs button"))) { st.panel.tab = el.dataset.tab || "overview"; savePanel(); renderPanel(); return; }
+    if ((el = q("#tabs button"))) {
+      st.panel.tab = el.dataset.tab || "overview";
+      if (st.view === "chat") { if (isCommander()) st.panel.cmdTab = st.panel.tab; else st.panel.sessionTab = st.panel.tab; }
+      savePanel(); renderPanel(); return;
+    }
     if ((el = q("[data-goto-file]"))) { const p = el.dataset.gotoFile || ""; st.collapsed.delete(p); st.panel.tab = "changes"; savePanel(); renderPanel().then(() => document.querySelector(`.dfile[data-file="${CSS.escape(p)}"]`)?.scrollIntoView({ block: "start" })); return; }
     if ((el = q("#diff-mode button"))) { st.diffMode = el.dataset.mode || "unified"; try { localStorage.setItem("axa.diff", st.diffMode); } catch { /* ignore */ } renderPanel(); return; }
     if (q("#diff-fold")) { const all = [...document.querySelectorAll(".dfile")].map((d) => /** @type {HTMLElement} */ (d).dataset.file || ""); const fold = !all.every((p) => st.collapsed.has(p)); all.forEach((p) => (fold ? st.collapsed.add(p) : st.collapsed.delete(p))); renderPanel(); return; }
@@ -804,16 +960,21 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     if ((el = q("[data-reveal]"))) { axa.reveal(el.dataset.reveal); return; }
     if ((el = q("[data-artifact]"))) { st.artifact = el.dataset.artifact; renderPanel(); return; }
     if (q("[data-artifact-back]")) { st.artifact = null; renderPanel(); return; }
+    if (q("#preview-select")) { startPick(); return; }
+    if ((el = q("#preview-width button"))) { const btn = el; st.previewWidth = btn.dataset.width === "phone" ? "phone" : "desktop"; try { localStorage.setItem("axa.previewWidth", st.previewWidth); } catch { /* ignore */ } document.querySelectorAll("#preview-width button").forEach((b) => b.classList.toggle("on", b === btn)); document.querySelector(".frame-wrap")?.classList.toggle("phone", st.previewWidth === "phone"); return; }
+    if (q("[data-pick-close]")) { st.pick = null; renderPickCard(); return; }
     if (q("#preview-reload")) { const f = /** @type {HTMLIFrameElement | null} */ (document.getElementById("preview-frame")); if (f) { const src = f.src; f.src = "about:blank"; setTimeout(() => (f.src = src), 30); } return; }
     if (!q("#settings") && !q("#me")) $("settings").hidden = true;
   });
   document.addEventListener("submit", (e) => {
     const f = /** @type {HTMLElement} */ (e.target);
+    if (f.id === "pick-form") { e.preventDefault(); const t = /** @type {HTMLTextAreaElement | null} */ (f.querySelector("textarea")); sendPick(t ? t.value : ""); return; }
     if (f.classList.contains("ask-decline")) { e.preventDefault(); const r = /** @type {HTMLTextAreaElement | null} */ (f.querySelector("textarea")); st.declining = f.dataset.id; act(String(f.dataset.id), "decline", r ? r.value : ""); }
   });
   document.addEventListener("change", (e) => {
     const t = /** @type {HTMLSelectElement} */ (e.target);
     if (t.id === "preview-pick") { st.preview = t.value; renderPanel(); }
+    if (t.id === "team-project") { st.teamProject = t.value; renderPanel(); }
   });
   document.addEventListener("toggle", (e) => {
     const d = /** @type {HTMLDetailsElement} */ (e.target);
@@ -900,6 +1061,8 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   addEventListener("resize", applyWidth);
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && st.selecting) { axa.cancelPick(); return; }
+    if (e.key === "Escape" && st.pick && !typing()) { st.pick = null; renderPickCard(); return; }
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (e.key === "Escape") {
       if (lb) { lb = null; showLightbox(); return; }
@@ -1072,6 +1235,8 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     st.loaded = true;
     if (first && st.view === "chat" && !st.current) { openCommander(); }
     renderSide(); renderTop(); renderStatus(); renderQueue(); renderModel(); flushQueues(); loadUsage();
+    if (st.panel.open && st.panel.tab === "team") renderPanel();
+    st.counts.team = teamCount(); paintCounts();
     if (first) { const t = modelTarget(); if (t) loadLine(t.id); }
     if (st.current && !session()) st.current = null;
     const s = session();
@@ -1087,6 +1252,7 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   });
   axa.onHistory((/** @type {any[]} */ list) => { st.events = list.slice(-2000); });
   axa.onEvent((/** @type {any} */ e) => {
+    if (e && e.stream) { onStream(e); return; }
     st.events.push(e); if (st.events.length > 2000) st.events.splice(0, 500);
     if (e && e.terminal === st.current) loadItems();
   });

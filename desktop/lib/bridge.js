@@ -24,6 +24,7 @@ const READS = [
   /^\/api\/chats\/[0-9a-f-]{8,64}\/messages(\?limit=\d{1,2})?$/,
   // proposed (DESIGN.md, "Right panel" and "Needs you"); 404 on today's hub, and the app then falls back
   /^\/api\/approvals$/,
+  /^\/api\/chains$/, // handoffs between sessions (the team overview)
   /^\/api\/terms\/[A-Za-z0-9_-]{1,64}\/(overview|images|artifacts|previews)$/,
 ];
 const readable = (/** @type {unknown} */ p) => typeof p === "string" && p.length < 200 && READS.some((r) => r.test(p));
@@ -127,7 +128,7 @@ function followEvents({ hub, token, onEvent, onHistory, fetch: doFetch = fetch }
             const type = /^event: (.*)$/m.exec(block)?.[1] || "message";
             const data = block.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("\n");
             if (!data) continue;
-            try { const v = JSON.parse(data); if (type === "history") onHistory(Array.isArray(v) ? v : []); else onEvent(v); } catch { /* skip */ }
+            try { const v = JSON.parse(data); if (type === "history") onHistory(Array.isArray(v) ? v : []); else onEvent(type === "message" ? v : { ...v, stream: type }); } catch { /* skip */ }
           }
         }
       } catch { /* reconnect below */ }

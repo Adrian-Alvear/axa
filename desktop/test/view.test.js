@@ -116,3 +116,33 @@ test("modelInfo knows the models the CLI accepts and names others readably", () 
   assert.equal((/** @type {any} */ (V.modelInfo("claude-haiku-5-5"))).effort, false);
   assert.equal(V.modelInfo(""), null);
 });
+
+test("teamGroups orders needs you, working, failed, done, idle, ended, and counts them", () => {
+  const now = Date.UTC(2026, 11, 17, 12);
+  const ss = [
+    { id: "a", status: "working", cwd: "/p/web", last_event_at: now - 1000 },
+    { id: "b", status: "waiting", cwd: "/p/web", last_event_at: now - 5000 },
+    { id: "c", status: "done", cwd: "/p/api", last_report: "Shipped", last_event_at: now - 60_000 },
+    { id: "d", status: "done", cwd: "/p/api", last_report: "old", last_event_at: now - 5 * 3600_000 },
+    { id: "e", status: "working", cwd: "/p/api", last_event_at: now - 2000 },
+    { id: "f", alive: false, status: "exited", cwd: "/p/api" },
+  ];
+  const { groups, counts } = /** @type {any} */ (V.teamGroups(ss, { now }));
+  assert.deepEqual(groups.map((/** @type {any} */ g) => [g.key, g.sessions.map((/** @type {any} */ s) => s.id).join("")]), [["needs", "b"], ["working", "ae"], ["done", "c"], ["idle", "d"], ["exited", "f"]]);
+  assert.equal(counts, "2 working · 1 needs you · 1 done · 1 idle");
+  const web = /** @type {any} */ (V.teamGroups(ss, { now, project: "web" }));
+  assert.equal(web.counts, "1 working · 1 needs you");
+  assert.equal(V.dur(42_000), "42s"); assert.equal(V.dur(65 * 60_000), "1h 5m"); assert.equal(V.dur(4 * 60_000), "4m");
+  assert.equal(V.tokensToday({ id: "x", usage: { days: { "2026-12-17": { input: 100, output: 20 } } } }, new Date(2026, 11, 17)), 120);
+});
+
+test("pickMessage puts the request first, then a precise reference to the element", () => {
+  const m = V.pickMessage({ url: "http://localhost:3320/room", title: "Studio room", selector: "main > section.stage > button.cta", tag: "button", text: " Enter  the room ", role: "button", rect: { x: 24.4, y: 212, width: 189.6, height: 46 }, viewport: { width: 1280, height: 800 } }, "make this bigger", "/mnt/c/Users/me/AppData/Roaming/AXA/picks/p1.png");
+  assert.deepEqual(m.split("\n"), [
+    "make this bigger", "", "The element I mean (picked in AXA's preview):",
+    '- Page: http://localhost:3320/room ("Studio room")', "- CSS selector: main > section.stage > button.cta",
+    '- Element: <button> "Enter the room" (role: button)', "- Box: 190×46 px at x 24, y 212 in a 1280×800 viewport",
+    "- Screenshot of it: /mnt/c/Users/me/AppData/Roaming/AXA/picks/p1.png",
+  ]);
+  assert.equal(V.pickMessage({ url: "u", selector: "s", tag: "div", rect: { x: 0, y: 0, width: 1, height: 1 } }, "").split("\n")[0], "Change this element.");
+});

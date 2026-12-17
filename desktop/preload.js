@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld("axa", {
   onHistory: on("axa:history"),
   onOpenSession: on("axa:open-session"),
   onAlert: on("axa:alert"),
+  pick: (/** @type {any} */ o) => ipcRenderer.invoke("axa:pick", o),
+  cancelPick: () => ipcRenderer.send("axa:cancel-pick"),
   quit: () => ipcRenderer.send("axa:quit"),
 });
 // the daemon-down page's button
