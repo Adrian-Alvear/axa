@@ -2,7 +2,7 @@
 // the inline mark in the app's pages, and the rasterised icons (lib/icons.js: exe, window, tray, installer).
 // Shapes live in a unit square (0..1); a "tile" is the rounded square behind the glyph in app icons.
 //
-// Switching the default: change "axa.logo" in package.json (apex | mirror | relay) and run `npm run icons`.
+// Switching the default: change "axa.logo" in package.json (apex-light | apex | mirror | relay) and run `npm run icons`.
 // Pure; shared by the page (window.AXALogo) and Node.
 "use strict";
 (function (root) {
@@ -17,6 +17,14 @@
       shapes: [
         { line: [[0.265, 0.745], [0.5, 0.255], [0.735, 0.745]], w: 0.118, c: "glyph" },
         { dot: [0.5, 0.628], r: 0.064, c: "accent" },
+      ],
+    },
+    "apex-light": {
+      name: "Apex Light",
+      why: "Apex with a thinner, quieter stroke for a more editorial feel; the dot carries more of the weight (apex-1 in docs/desktop/logo/apex/).",
+      shapes: [
+        { line: [[0.27, 0.74], [0.5, 0.26], [0.73, 0.74]], w: 0.08, c: "glyph" },
+        { dot: [0.5, 0.63], r: 0.054, c: "accent" },
       ],
     },
     mirror: {
@@ -41,7 +49,7 @@
       ],
     },
   };
-  const DEFAULT = "apex";
+  const DEFAULT = "apex-light"; // keep in step with "axa.logo" in package.json (the page uses it until settings load)
 
   // The mark's colours: one ink (light on the graphite tile, or the text colour without a tile) and one accent
   const COLORS = { tile: "#1d1d21", glyph: "#f4f4f5", accent: "#5ec2dc", glyphOnLight: "#1c1c1f", accentOnLight: "#0f7490" };

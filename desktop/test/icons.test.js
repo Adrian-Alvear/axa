@@ -39,7 +39,7 @@ test("the .ico lists every size with the right offsets", () => {
 test("every logo option draws, differs from the others, and has a matching SVG", () => {
   const LOGO = require("../lib/logo.js");
   const names = Object.keys(LOGO.LOGOS);
-  assert.ok(names.length === 3 && names.includes(LOGO.DEFAULT));
+  assert.ok(names.length === 4 && names.includes(LOGO.DEFAULT));
   const px = names.map((logo) => render(32, { logo }));
   assert.notDeepEqual(px[0], px[1]);
   assert.notDeepEqual(px[1], px[2]);

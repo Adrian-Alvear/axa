@@ -20,6 +20,7 @@ const sizes = [16, 20, 24, 32, 48, 64, 128, 256];
 fs.writeFileSync(path.join(out, "icon.ico"), ico(sizes.map((size) => ({ size, data: iconPng(size, { logo }) }))));
 fs.writeFileSync(path.join(out, "icon.png"), iconPng(512, { logo }));
 fs.writeFileSync(path.join(out, "logo.svg"), LOGO.svg(logo, { title: "AXA" }) + "\n");
+fs.writeFileSync(path.join(__dirname, "..", "pages", "favicon.svg"), LOGO.svg(logo, { title: "AXA" }) + "\n"); // the pages' favicon
 for (const [name, o] of Object.entries({ idle: {}, needs: { badge: "needs", count: 2 }, working: { badge: "working", count: 3 }, failed: { badge: "failed", count: 1 }, offline: { badge: "offline" } })) {
   fs.writeFileSync(path.join(out, `tray-${name}.png`), iconPng(64, /** @type {any} */ ({ ...o, logo })));
 }
