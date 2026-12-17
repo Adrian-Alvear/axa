@@ -164,6 +164,66 @@ Two more guards:
 - Requests from the window, frames included, can never reach the hub's port. The main process cancels
   them, so nothing in a preview can talk to AXA.
 
+## v2.2: status bar, queued messages, motion
+
+**Status bar** (bottom of the main pane; `shots/v2/19-queued-messages-*.png`):
+- the model of the open conversation;
+- its context use, as a small meter;
+- the usage limits: the 5-hour session and the week;
+- the estimated spend;
+- on the right, how many messages are queued, how many sessions are working or need you, and the total.
+
+Clicking a meter opens the Usage or Overview tab, and clicking the session counts opens the inbox. When
+the window is narrow, the week, the spend and the labels drop out first. Data: `GET /api/usage`
+(`limits`, `total_cost`) and two proposed per-session fields in `GET /api/terms`: `model` and
+`context: {used, max}`. Both are mocked in the demo hub. Any item without data is hidden.
+
+**Queued messages:**
+- A message sent while a session is working, or waiting for you, joins that session's queue (shown above
+  the composer) instead of being typed into it.
+- Queued messages go out one at a time, each once the session has finished what it's doing.
+- Each one can be edited (moved back to the message box), sent now, or removed.
+- The queue is kept on this computer (`localStorage`), so it survives a restart of the app.
+
+**Motion:** one set of tokens in `tokens.css`:
+- `--dur-1/2/3` are 120, 180 and 240 ms;
+- `--ease` is a single ease-out curve, and `--spring` is a gentle overshoot for panels and switches;
+- `prefers-reduced-motion` turns motion off.
+
+Where it's used:
+- The panel and the sidebar slide with a GPU transform over their own column. The grid column changes
+  once while they cover it, so the conversation never re-lays out frame by frame.
+- Tabs and the theme switch have sliding indicators, and settings use animated switches.
+- Tool rows, "Thought it through" and the exact command expand with a height animation
+  (`::details-content`).
+- The conversation is patched by key, so only new parts fade and rise in, and open rows stay open.
+- A resolved request folds away. A session switch crossfades.
+- Sidebar rows glide to their new place when they reorder (FLIP), and a status dot pulses when it
+  changes.
+- Every button has a hover state and a press state.
+- New text is followed only when you were already at the bottom.
+
+Measured with `AXA.exe --tour=<dir> --perf=only` on the demo hub: no long tasks (> 50 ms) while
+toggling the panel 6 times, switching sessions 6 times and hiding and showing the sidebar
+(`shots/v2/perf.json`).
+
+**Running as an app:**
+- `npm run build:win` makes `AXA-Setup-x64.exe`. It's an NSIS installer: per user, no admin, installing
+  to `%LOCALAPPDATA%\Programs\AXA`.
+- It adds a Start-menu entry, an optional desktop shortcut (on the finish page), an entry in Installed
+  apps with an uninstaller, and "Open AXA now".
+- It is built from WSL without wine (`scripts/build-win.js`). `npm run build:portable` still makes the old
+  single exe.
+
+**Startup and quitting:**
+- The window shows at once with a skeleton. The WSL key lookup runs after it.
+- "Keep AXA running in the tray when closed" is on by default, and the first close says where AXA went.
+- Quit AXA is in the tray, in the window menu (Alt, or Ctrl+Q) and in Settings. It stops the poll, the
+  event stream, `wsl.exe` lookups, notifications, the tray and the shortcut, then releases the
+  single-instance lock. A 3 s watchdog makes sure the process ends.
+- A launch while AXA is quitting waits for it.
+- "Start AXA when I sign in" is off by default.
+
 ## Look and feel: AXA's own identity
 
 ### Colour tokens
@@ -287,3 +347,5 @@ and start. Files go through `axa-file:` as described above.
 - **Keyboard navigation of the sidebar**, and a full screen-reader pass. The cards and inbox are
   keyboard-first already.
 - **Not yet run against the live hub**: everything above was tested on the demo hub.
+- **Not measured on the real UI**: the quit path was tested by the tour, which quits on its own, not by
+  clicking Quit in the tray. A launch during quitting was not exercised.
