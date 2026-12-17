@@ -335,8 +335,18 @@ const MIME = /** @type {Record<string, string>} */ ({ ".png": "image/png", ".jpg
 /**
  * @param {{ port?: number, token?: string, legacy?: boolean, previewPort?: number }} [o]
  */
+/** A session's status line, as the CLI prints it. @param {any} s */
+function statusLine(s) {
+  const names = { "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2", opus: "Opus 5.5", sonnet: "Sonnet 5.5", haiku: "Haiku 5.5", fable: "Fable 5.2" };
+  const name = /** @type {any} */ (names)[s.model] || "Opus 5.5", haiku = /Haiku/.test(name);
+  const pct = 8 + (String(s.id).charCodeAt(1) * 7) % 60, used = Math.round(pct * 10);
+  const bar = "▰".repeat(Math.round(pct / 12.5)).padEnd(8, "▱");
+  return `  ◆ ${name}${haiku ? "" : ` ${s.effort || "medium"}`} · ctx ${bar} ${pct}% ${used}k/1.0M · 5h 41% used · week 23% used · resets 11:00 PM`;
+}
+
 function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"), legacy = false, previewPort = 0 } = {}) {
   const { sessions, transcripts } = demoState();
+  sessions.forEach((x, k) => { x.model = x.mode === "axa" ? "claude-opus-5-5" : k % 3 ? "claude-sonnet-5-5" : "claude-opus-5-5"; x.effort = k % 2 ? "high" : "medium"; });
   const now = Date.now();
   const ov = overviews(now), imgs = images(now), arts = artifacts(now);
   /** @type {{ method: string, path: string }[]} */
@@ -415,14 +425,15 @@ function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"
       return;
     }
     if (route === "GET /api/health") return json(200, { ok: true, demo: true });
-    // proposed per-session fields: the model and how much of its context is used (the status bar shows them)
-    if (route === "GET /api/terms") return json(200, legacy ? sessions : sessions.map((x, k) => ({ ...x, model: x.model || (x.mode === "axa" ? "opus" : k % 3 ? "sonnet" : "opus"), context: x.context || { used: 38_000 + ((k * 53_000) % 150_000), max: 200_000 } })));
+    // like the live hub: no model or context fields; each session's status line (its screen's last line) says them
+    if (route === "GET /api/terms") return json(200, sessions.map((x) => ({ ...x, model: undefined, effort: undefined, usage: { model: x.model } })));
     if (route === "GET /api/projects") return json(200, PROJECTS.map((p) => ({ ...p, sessions: sessions.filter((s) => s.cwd === p.path).length })));
     if (route === "GET /api/usage") {
       return json(200, {
         sessions: sessions.map((s, k) => ({ id: s.id, name: s.name, model: s.mode === "axa" ? "opus" : k % 3 ? "sonnet" : "opus", tokens: 180_000 + k * 97_000, cost: Math.round((0.6 + k * 0.85) * 100) / 100, cost_label: "estimate" })),
-        total_cost: 23.16, limits_text: "Session limit: 41% used, resets in 2 h 10 min",
-        limits: [{ label: "This 5-hour session", used: 0.41, resets: "in 2 h 10 min" }, { label: "This week", used: 0.23, resets: "Monday 09:00" }],
+        total_cost: 23.16, limits_text: "5h 41% · wk 23%",
+        // the live hub's shape (src/core/usage.mjs readLimits): percentages, reset times in ms
+        limits: { five_hour: { pct: 41, resets_at: Date.now() + 130 * 60_000 }, seven_day: { pct: 23, resets_at: Date.now() + 3 * 86_400_000 }, age_ms: 60_000, label: "official" },
       });
     }
     if (route === "GET /api/notifications") return json(200, { items: [], total: 0 });
@@ -470,7 +481,7 @@ function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"
       if (!s) return json(404, { error: "no such session" });
       const tail = (transcripts[s.id] || []).slice(-8).map((i) => (i.type === "tool" ? `⏺ ${i.tool}(${i.summary})${i.result ? `\n  ⎿  ${i.result}` : ""}` : i.type === "user" ? `> ${i.text}` : `⏺ ${String(i.text).split("\n")[0]}`));
       const prompt = s.choices ? `╭───────────────────────────────────────────────╮\n${s.choices.question.split("\n").map((/** @type {string} */ l) => `│ ${l}`).join("\n")}\n│\n${s.choices.options.map((/** @type {any} */ o, /** @type {number} */ k) => `│ ${k === 0 ? "❯" : " "} ${o.n}. ${o.label}`).join("\n")}\n╰───────────────────────────────────────────────╯` : `✻ ${s.doing || "Ready"}…  (esc to interrupt)`;
-      return json(200, { ...s, screen: [...tail, "", prompt].join("\n") });
+      return json(200, { ...s, screen: [...tail, "", prompt, statusLine(s)].join("\n") });
     }
     if ((m = /^GET \/api\/terms\/([\w-]+)\/diff$/.exec(route))) {
       const s = find(m[1]);
@@ -483,6 +494,12 @@ function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"
         if (!s) return json(404, { error: "no such session" });
         if (s.status === "waiting") return json(409, { ok: false, error: "This session is waiting on a permission/trust prompt." });
         if (typeof b.text !== "string" || !b.text.trim()) return json(400, { error: "text required" });
+        const cmd = /^\/(model|effort)\s+(\S+)\s*$/.exec(b.text.trim());
+        if (cmd) {
+          // the CLI switches a moment later, and its status line shows it
+          setTimeout(() => { if (cmd[1] === "model") s.model = cmd[2]; else s.effort = cmd[2]; }, 900);
+          return json(200, { ok: true });
+        }
         add(id, { type: "user", text: b.text });
         reply(id, b.text);
         json(200, { ok: true });

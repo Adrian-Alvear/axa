@@ -135,7 +135,86 @@
     return timed.map((x) => x.m).slice(-max);
   }
 
-  const api = { statusInfo, relTime, projectOf, recents, commander, fromTranscript, fromMessagesAndEvents, mergeMessages, groupTools, stepsSummary };
+  // ---------- models, the status line, usage limits ----------
+  /** The models a session's CLI accepts (`/model <id>`), and whether it takes an effort level (`/effort <level>`). */
+  const MODELS = [
+    { id: "claude-opus-5-5", family: "Opus", name: "Opus 5.5", effort: true },
+    { id: "claude-sonnet-5-5", family: "Sonnet", name: "Sonnet 5.5", effort: true },
+    { id: "claude-haiku-5-5", family: "Haiku", name: "Haiku 5.5", effort: false },
+    { id: "claude-fable-5-2", family: "Fable", name: "Fable 5.2", effort: true },
+  ];
+  const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+  /** "claude-opus-5-5" or "Opus 5.5" -> its entry (or a readable name for one the app doesn't know). @param {unknown} m */
+  function modelInfo(m) {
+    const v = String(m || "").trim();
+    if (!v) return null;
+    const known = MODELS.find((x) => x.id === v || x.name.toLowerCase() === v.toLowerCase());
+    if (known) return known;
+    const f = /(opus|sonnet|haiku|fable)[- ]?(\d+)(?:[-.](\d+))?/i.exec(v);
+    if (!f) return { id: v, family: "", name: v, effort: false };
+    const family = f[1][0].toUpperCase() + f[1].slice(1).toLowerCase(), name = `${family} ${f[2]}${f[3] ? `.${f[3]}` : ""}`;
+    return MODELS.find((x) => x.name === name) || { id: v, family, name, effort: family !== "Haiku" };
+  }
+  /** "125k" / "1.0M" -> tokens @param {string} n @param {string} unit */
+  const tokens = (n, unit) => Math.round(Number(n) * (unit === "M" ? 1e6 : unit === "k" ? 1e3 : 1));
+
+  /**
+   * What a session's status line says (the CLI's last line, e.g.
+   * "◆ Opus 5.5 medium · ctx ▰▰▱▱▱▱▱▱ 31% 125k/1.0M · 5h 22% used · week 71% used · resets 11:00 PM").
+   * The live hub has no model or context fields yet, so the app reads them here.
+   * @param {unknown} screen
+   * @returns {{ model: any, effort: string, context: { pct: number, used: number, max: number } | null, five: number | null, week: number | null, resets: string } | null}
+   */
+  function parseStatusLine(screen) {
+    const lines = String(screen || "").split("\n").reverse();
+    const line = lines.find((l) => /\b(Opus|Sonnet|Haiku|Fable)\s+\d/.test(l) && (/◆|·\s*ctx\b|\d+%/.test(l)));
+    if (!line) return null;
+    const m = /\b(Opus|Sonnet|Haiku|Fable)\s+(\d+(?:\.\d+)?)(?:\s+(low|medium|high|xhigh|max)\b)?/.exec(line);
+    const c = /ctx\b[^\d]*(\d{1,3})%(?:\s+([\d.]+)([kM]?)\/([\d.]+)([kM]?))?/.exec(line);
+    const five = /\b5h\s+(\d{1,3})%/.exec(line), week = /\b(?:week|wk)\s+(\d{1,3})%/.exec(line), resets = /\bresets\s+([^·…|]+)/.exec(line);
+    return {
+      model: m ? modelInfo(`${m[1]} ${m[2]}`) : null,
+      effort: m && m[3] ? m[3] : "",
+      context: c ? { pct: Number(c[1]), used: c[2] ? tokens(c[2], c[3]) : 0, max: c[4] ? tokens(c[4], c[5]) : 0 } : null,
+      five: five ? Number(five[1]) : null,
+      week: week ? Number(week[1]) : null,
+      resets: resets ? resets[1].trim() : "",
+    };
+  }
+
+  /**
+   * The account's usage limits, from whatever the hub gives: the live hub's
+   * limits: { five_hour: { pct, resets_at }, seven_day: { pct, resets_at }, age_ms }, the proposed
+   * limits: [{ label, used: 0..1, resets }], or "5h 23% · wk 71%" (limits_text); else a session's status line.
+   * Nothing known: [] (the bars hide).
+   * @param {any} usage @param {ReturnType<typeof parseStatusLine>} [line]
+   * @returns {{ key: "five" | "week", label: string, used: number, resets: number | string | null }[]}
+   */
+  function limitsOf(usage, line = null) {
+    /** @type {{ key: "five" | "week", label: string, used: number, resets: number | string | null }[]} */
+    const out = [];
+    const pct = (/** @type {any} */ x) => (Number.isFinite(Number(x)) ? Math.min(1, Math.max(0, Number(x) / 100)) : null);
+    const L = usage && usage.limits;
+    if (Array.isArray(L)) {
+      L.slice(0, 2).forEach((x, k) => { if (x && Number.isFinite(Number(x.used))) out.push({ key: k ? "week" : "five", label: String(x.label || (k ? "This week" : "This 5-hour window")), used: Math.min(1, Math.max(0, Number(x.used))), resets: x.resets || null }); });
+    } else if (L && typeof L === "object" && !(L.age_ms > 6 * 3600_000)) {
+      const f = L.five_hour && pct(L.five_hour.pct), w = L.seven_day && pct(L.seven_day.pct);
+      if (f !== null && f !== undefined) out.push({ key: "five", label: "This 5-hour window", used: f, resets: L.five_hour.resets_at || null });
+      if (w !== null && w !== undefined) out.push({ key: "week", label: "This week", used: w, resets: L.seven_day.resets_at || null });
+    }
+    if (!out.length && usage && typeof usage.limits_text === "string") {
+      const f = /\b5h\s+(\d{1,3})%/.exec(usage.limits_text), w = /\b(?:wk|week)\s+(\d{1,3})%/.exec(usage.limits_text);
+      if (f) out.push({ key: "five", label: "This 5-hour window", used: /** @type {number} */ (pct(f[1])), resets: null });
+      if (w) out.push({ key: "week", label: "This week", used: /** @type {number} */ (pct(w[1])), resets: null });
+    }
+    if (!out.length && line) {
+      if (line.five !== null) out.push({ key: "five", label: "This 5-hour window", used: /** @type {number} */ (pct(line.five)), resets: line.resets || null });
+      if (line.week !== null) out.push({ key: "week", label: "This week", used: /** @type {number} */ (pct(line.week)), resets: line.five === null ? line.resets || null : null });
+    }
+    return out;
+  }
+
+  const api = { statusInfo, relTime, projectOf, recents, commander, fromTranscript, fromMessagesAndEvents, mergeMessages, groupTools, stepsSummary, MODELS, EFFORTS, modelInfo, parseStatusLine, limitsOf };
   if (typeof module === "object" && module.exports) module.exports = api;
   else /** @type {any} */ (root).AXAView = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
