@@ -233,6 +233,41 @@ toggling the panel 6 times, switching sessions 6 times and hiding and showing th
 - A launch while AXA is quitting waits for it.
 - "Start AXA when I sign in" is off by default.
 
+## v2.3: model picker, real limit bars, updates without Task Manager
+
+**Model picker** (composer, left of the note; `shots/v2/20-model-menu-*.png`, `21-…`, `22-…`):
+- A compact button shows the open conversation's model and effort ("Opus 5.5 · medium"), for the commander
+  and for each session. Clicking it opens a menu: Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2, and an effort
+  row (low, medium, high, xhigh, max; disabled for Haiku, which has none).
+- Choosing sends the CLI's own `/model <id>` and then `/effort <level>` through `POST /api/terms/:id/input`,
+  the same send as a message. While the session is working the commands wait in its queue, like a message.
+- The button says "Switching to Sonnet 5.5…" until the session's status line reports the new model
+  (checked at 1.2, 3.5 and 8 s, and every 8 s while the chat is open); after 30 s it gives up and shows
+  what the line says.
+- Where the model comes from: the session's status line (`GET /api/terms/:id/screen?lines=12`, the line
+  "◆ Opus 5.5 medium · ctx ▰▰▰▱▱▱▱▱ 33% 130k/1.0M · 5h 32% used…"), else `model` in `GET /api/usage`.
+  The same line gives the context meter. `lib/view.js` `parseStatusLine` reads it.
+
+**Limit bars on the live hub.** v2.2's bars stayed empty against the real hub: they read `limits` as the
+demo's array `[{label, used: 0..1, resets}]`, but the live hub sends an object,
+`limits: {five_hour: {pct, resets_at}, seven_day: {pct, resets_at}, age_ms, label}` (percent, reset time
+in ms). `limitsOf` now reads that shape (and the array, and `limits_text` "5h 33% · wk 72%", and a status
+line as a last resort). Hovering a bar shows "This 5-hour window: 33% used, resets at 23:10". With no data,
+or data older than 6 h, the bars hide. The demo hub now mocks the live shape. Checked read-only (GET)
+against the live hub on 2026-12-17.
+
+**Updates without Task Manager:**
+- The installer's app-running check (`build/installer.nsh`, `customCheckAppRunning`) looks for any running
+  `AXA.exe` (installed or a portable copy), writes `%APPDATA%\AXA\quit-request`, and waits up to 8 s. The
+  app watches for that file and quits cleanly (the normal Quit path). Whatever is still running is then
+  ended with `taskkill /F /T`. The uninstaller does the same.
+- After installing, the finish page's "Open AXA now" starts it again. A silent update (`/S`) relaunches it
+  itself if it had been running.
+- A newer AXA started while an older one runs (both v2.3 or later) sends its version with the
+  single-instance request. The older one quits and the newer one takes the lock (it waits up to 8 s). An
+  older or equal version starting just shows the running window, as before. v2.2 doesn't know this
+  handshake, so updating from v2.2 relies on the installer's forced fallback.
+
 ## Look and feel: AXA's own identity
 
 ### Colour tokens
@@ -334,9 +369,15 @@ and start. Files go through `axa-file:` as described above.
 12. **`GET /api/terms/:id/file?path=`**: the bytes of one listed file, read-only. Only for paths the two
     lists above returned, inside the session's folder or worktree, with a size cap.
 13. **`GET /api/terms/:id/previews`**: loopback URLs the session's processes listen on, with a title.
-14. **Usage limits as numbers**: `limits:[{label, used, resets}]` and `model` per session in
-    `GET /api/usage`.
-15. **A watch-only terminal stream**: a `/pty` mode that never resizes the session's terminal, so the
+14. **Usage limits**: done in the live hub as `limits:{five_hour:{pct,resets_at},seven_day:{…},age_ms}`;
+    the app reads it. Proposed: also a `label` per window for the UI.
+15. **Model, effort and context per session** in `GET /api/terms`: `model` (id), `effort`, and
+    `context: {used, max}`, so the app need not read the status line off the screen.
+16. **`POST /api/terms/:id/model {model, effort?}`**: switch a session's model. The hub types `/model` and
+    `/effort` when the session is idle, and replies once the CLI has switched (or with an error), so the
+    app doesn't poll the screen. It also needs the list of models the CLI accepts: `GET /api/models`
+    `[{id, name, efforts:[…]}]`.
+17. **A watch-only terminal stream**: a `/pty` mode that never resizes the session's terminal, so the
     Terminal tab can be live instead of polled.
 
 ## Kept from v0 and v1 (the shell)
@@ -350,11 +391,12 @@ and start. Files go through `axa-file:` as described above.
 
 ## Not done yet
 
-- **A live, typeable terminal**: it needs the hub's watch-only mode (API 15) first.
+- **A live, typeable terminal**: it needs the hub's watch-only mode (API 17) first.
 - **Attachments** (API 7), editing or retrying a message, and more than one commander conversation.
 - **Comparing any two screenshots**: today only before/after pairs are compared.
 - **Keyboard navigation of the sidebar**, and a full screen-reader pass. The cards and inbox are
   keyboard-first already.
-- **Not yet run against the live hub**: everything above was tested on the demo hub.
+- **Mostly not run against the live hub**: the limit bars and the status-line reading were checked
+  read-only against it; the rest was tested on the demo hub.
 - **Not measured on the real UI**: the quit path was tested by the tour, which quits on its own, not by
   clicking Quit in the tray. A launch during quitting was not exercised.

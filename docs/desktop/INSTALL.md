@@ -1,7 +1,8 @@
-# Install AXA (v2.2)
+# Install AXA (v2.3)
 
-1. **Quit any AXA that's running**: right-click the AXA icon in the tray (bottom right, maybe under the
-   ^ arrow) → Quit AXA. If it won't go, end "AXA" in Task Manager this one last time.
+1. **No need to quit AXA first.** The installer asks a running AXA to quit, waits a few seconds, and ends
+   it if it's still there (also an old portable copy). Updating from v2.2 may take those few seconds,
+   because v2.2 doesn't know the request yet.
 2. **Run `AXA-Setup-x64.exe`**. It installs for you only, with no admin rights needed, to
    `%LOCALAPPDATA%\Programs\AXA`. The build isn't signed, so Windows SmartScreen may warn: choose
    "More info" → "Run anyway".
@@ -20,6 +21,13 @@
 
 **Uninstall:** Windows Settings → Apps → Installed apps → AXA → Uninstall. Your settings stay in
 `%APPDATA%\AXA`.
+
+**New in v2.3:**
+- **Model picker**: the button left of Send shows the chat's model (e.g. "Opus 5.5 · medium"). Choose
+  Opus 5.5, Sonnet 5.5, Haiku 5.5 or Fable 5.2, and the effort; AXA sends `/model` and `/effort` to that
+  session and shows the new model once it has switched.
+- The 5-hour and weekly limit bars now fill from the live hub; hover one for its reset time.
+- Updates close the running AXA themselves, and a newer AXA started next to an older one takes over.
 
 **New in v2.2:**
 - A status bar: model, context use, usage limits, spend, and sessions working or needing you.
