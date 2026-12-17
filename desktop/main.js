@@ -32,7 +32,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: "axa-file", privileges: { standa
 if (process.platform === "win32") app.setAppUserModelId(profile ? `${APP_ID}.${profile}` : APP_ID);
 
 // ---------- settings: <userData>/config.json ----------
-/** @type {{ url?: string, tokenFile?: string, shortcut?: string, theme?: "system" | "light" | "dark", notify?: { needs?: boolean, finished?: boolean, failed?: boolean }, sound?: boolean }} */
+/** @type {{ url?: string, tokenFile?: string, shortcut?: string, theme?: "system" | "light" | "dark", notify?: { needs?: boolean, finished?: boolean, failed?: boolean }, sound?: boolean, keepInTray?: boolean, trayHintShown?: boolean }} */
 let config = {};
 const configFile = () => path.join(app.getPath("userData"), "config.json");
 function loadConfig() {
@@ -51,9 +51,25 @@ const log = (/** @type {string} */ msg) => {
 };
 
 // ---------- one instance ----------
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
+// A quitting AXA writes <userData>/quitting first and lets go of the lock; a launch that finds the lock still
+// held while that note is fresh waits for it (up to 6 s) instead of handing over to an app that is going away.
+const quittingNote = () => path.join(app.getPath("userData"), "quitting");
+function gotLock() {
+  if (app.requestSingleInstanceLock()) return true;
+  let fresh = false;
+  try { fresh = Date.now() - fs.statSync(quittingNote()).mtimeMs < 10_000; } catch { /* no note */ }
+  if (!fresh) return false;
+  const until = Date.now() + 6000;
+  while (Date.now() < until) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    if (app.requestSingleInstanceLock()) return true;
+  }
+  return false;
+}
+if (!gotLock()) {
+  app.exit(0);
 } else {
+  try { fs.rmSync(quittingNote(), { force: true }); } catch { /* fine */ }
   app.on("second-instance", (_e, argv) => {
     const link = linkInArgs(argv);
     log(`second launch handed over${link ? " a link" : ""}`);
@@ -66,7 +82,7 @@ if (!app.requestSingleInstanceLock()) {
 
 /** @type {BrowserWindow | null} */ let win = null;
 /** @type {Tray | null} */ let tray = null;
-let hub = hubApi.DEFAULT_URL, token = "";
+let hub = hubApi.DEFAULT_URL, token = "", everOnline = false;
 /** @type {"app" | "offline" | "locked" | null} */ let view = null;
 /** @type {status.Counts | null} */ let counts = null;
 /** @type {"online" | "offline" | "locked"} */ let state = "offline";
@@ -92,17 +108,20 @@ async function start() {
   hub = url || hubApi.DEFAULT_URL;
   nativeTheme.themeSource = config.theme || "system";
   if (!profile && !tourDir) registerProtocol();
-  Menu.setApplicationMenu(null);
+  setMenu();
   wireIpc();
   wireFiles();
-  await findToken();
+  // the window first (the page shows a skeleton until the hub answers); the key lookup can take seconds
   createTray();
   if (!process.argv.includes("--hidden")) createWindow();
   if (!tourDir) registerShortcut();
+  await findToken();
+  if (quitting) return;
   log(`started (hub ${hub}${profile ? `, profile ${profile}` : ""}${tourDir ? ", tour" : ""})`);
   const link = linkInArgs(process.argv);
   if (link) handleLink(link);
-  if (process.platform === "win32" && !tourDir) ensureStartMenuShortcut();
+  // the installer makes the Start-menu entry; the portable build makes its own (toasts need one)
+  if (process.platform === "win32" && !tourDir && process.env.PORTABLE_EXECUTABLE_FILE) ensureStartMenuShortcut();
   poll();
   if (tourDir) tour(tourDir);
 }
@@ -160,6 +179,7 @@ function wireIpc() {
       if (typeof patch.notify === "boolean") config.notify = { needs: patch.notify, finished: patch.notify, failed: patch.notify };
       if (typeof patch.sound === "boolean") config.sound = patch.sound;
       if (typeof patch.login === "boolean") app.setLoginItemSettings({ openAtLogin: patch.login, path: exePath(), args: ["--hidden"] });
+      if (typeof patch.keepInTray === "boolean") config.keepInTray = patch.keepInTray;
       saveConfig(); lastTray = ""; updateTray();
     }
     return settingsView();
@@ -167,8 +187,9 @@ function wireIpc() {
   ipcMain.on("axa:focus", () => { /* (the hub's focus gate could use this: DESIGN.md) */ });
   ipcMain.on("axa:open-external", (e, url) => { if (ours(e)) openOutside(String(url)); });
   ipcMain.on("axa:retry", () => { failures = 0; poll(); });
+  ipcMain.on("axa:quit", (e) => { if (ours(e)) quitAll("the app's menu"); });
 }
-const settingsView = () => ({ theme: config.theme || "system", notify: notifyOn("needs") || (!!tourDir && config.notify?.needs !== false), sound: !!config.sound, logo: defaultLogo(), login: app.getLoginItemSettings({ path: exePath(), args: ["--hidden"] }).openAtLogin, shortcut: shortcut(), hub });
+const settingsView = () => ({ theme: config.theme || "system", notify: notifyOn("needs") || (!!tourDir && config.notify?.needs !== false), sound: !!config.sound, keepInTray: keepInTray(), logo: defaultLogo(), login: app.getLoginItemSettings({ path: exePath(), args: ["--hidden"] }).openAtLogin, shortcut: shortcut(), hub });
 
 // ---------- a session's files (Screenshots, Artifacts) ----------
 function wireFiles() {
@@ -211,8 +232,13 @@ function createWindow() {
   });
   win.on("page-title-updated", (e) => e.preventDefault());
   if (!tourDir) win.once("ready-to-show", () => win?.show());
-  // closing the window keeps AXA in the tray (Quit is in the tray menu)
-  win.on("close", (e) => { if (!quitting) { e.preventDefault(); win?.hide(); } });
+  // closing the window keeps AXA in the tray (a setting, on by default; the first time says so), or quits
+  win.on("close", (e) => {
+    if (quitting) return;
+    if (!keepInTray() || tourDir) { e.preventDefault(); quitAll("closing the window"); return; }
+    e.preventDefault(); win?.hide();
+    if (!config.trayHintShown) { config.trayHintShown = true; saveConfig(); trayHint(); }
+  });
   win.on("closed", () => { win = null; view = null; pageReady = false; });
   const wc = win.webContents;
   wc.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: "deny" }; });
@@ -224,7 +250,8 @@ function createWindow() {
     if (sessions.length) wc.send("axa:sessions", sessions);
     if (pendingSession) { const id = pendingSession; pendingSession = ""; setTimeout(() => wc.send("axa:open-session", id), 600); }
   });
-  if (view === null) showView(state === "online" ? "app" : state);
+  // straight to the app page: it shows a skeleton until the first answer from the hub
+  if (view === null) showView(state === "online" || !everOnline ? "app" : state);
 }
 
 /** Links out of a conversation open in the user's browser; only http(s). @param {string} url */
@@ -268,12 +295,15 @@ function handleLink(link) {
 // ---------- polling the hub ----------
 async function poll() {
   if (pollTimer) clearTimeout(pollTimer);
+  if (quitting) return;
   let r = await hubApi.readSessions(hub, token);
   // the key may appear later (AXA started after the app) or change: look again before calling it locked
   if (r.state === "locked") { await findToken(); r = await hubApi.readSessions(hub, token); }
+  if (quitting) return;
   failures = r.state === "online" ? 0 : failures + 1;
-  // one missed poll (the daemon restarting) doesn't swap the page out
-  const next = r.state === "online" ? "online" : failures >= 2 || view !== "app" ? r.state : state;
+  // one missed poll (the daemon restarting) doesn't swap the page out; before the first answer, say it at once
+  const next = r.state === "online" ? "online" : failures >= 2 || view !== "app" || !everOnline ? r.state : state;
+  if (r.state === "online") everOnline = true;
   if (next !== state) log(`hub: ${next}${r.state !== "online" ? ` (${r.reason})` : ""}`);
   const changed = next !== state;
   state = next;
@@ -363,10 +393,10 @@ function updateTray() {
     { type: "separator" },
     { label: "Open AXA", accelerator: shortcut(), click: showWindow },
     { label: "New chat with AXA", click: () => openSession("commander") },
-    { label: "Launch at login", type: "checkbox", checked: login, click: (mi) => app.setLoginItemSettings({ openAtLogin: mi.checked, path: exePath(), args: ["--hidden"] }) },
+    { label: "Start AXA when I sign in", type: "checkbox", checked: login, click: (mi) => app.setLoginItemSettings({ openAtLogin: mi.checked, path: exePath(), args: ["--hidden"] }) },
     { label: "Notifications", type: "checkbox", checked: notifyOn("needs"), click: (mi) => { config.notify = { needs: mi.checked, finished: mi.checked, failed: mi.checked }; saveConfig(); } },
     { type: "separator" },
-    { label: "Quit AXA", click: () => { quitting = true; app.quit(); } },
+    { label: "Quit AXA", click: () => quitAll("the tray") },
   ];
   tray.setContextMenu(Menu.buildFromTemplate(items));
 }
@@ -433,11 +463,55 @@ async function tour(dir) {
       await until(() => view === "app" && pageReady && state === "online", 30000);
     }
   } finally {
-    quitting = true; app.quit();
+    quitAll("the tour");
   }
 }
 
-app.on("before-quit", () => { quitting = true; });
-app.on("will-quit", () => globalShortcut.unregisterAll());
-app.on("window-all-closed", () => { /* stay in the tray */ });
+// ---------- quitting: every process, timer, stream and child goes ----------
+const keepInTray = () => config.keepInTray !== false;
+/** @param {string} why */
+function quitAll(why) {
+  if (quitting) return;
+  log(`quit (${why})`);
+  quitting = true;
+  stopEverything();
+  app.quit();
+  // whatever still holds on (a stuck request, a renderer that won't unload), AXA is gone in 3 s
+  setTimeout(() => app.exit(0), 3000).unref();
+}
+function stopEverything() {
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (stopEvents) { stopEvents(); stopEvents = null; }
+  hubApi.killChildren();
+  for (const n of live) { try { n.close(); } catch { /* gone */ } }
+  live.clear();
+  try { globalShortcut.unregisterAll(); } catch { /* not ready */ }
+  if (tray) { tray.destroy(); tray = null; }
+  // a launch from now on starts a fresh AXA instead of handing over to this one
+  try { fs.writeFileSync(quittingNote(), String(process.pid)); } catch { /* fine */ }
+  app.releaseSingleInstanceLock();
+  for (const w of BrowserWindow.getAllWindows()) w.destroy();
+}
+/** The first close: say where AXA went. */
+function trayHint() {
+  const body = "AXA is still running in the tray, so it can tell you when something needs you. To quit, use Quit AXA in the tray or the AXA menu. You can change this in Settings.";
+  if (process.platform === "win32" && tray) tray.displayBalloon({ title: "AXA keeps running", content: body, iconType: "info", noSound: true });
+  else if (Notification.isSupported()) new Notification({ title: "AXA keeps running", body, silent: true }).show();
+}
+// the window's menu (Alt shows it): Quit AXA lives here too
+function setMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: "AXA", submenu: [
+      { label: "New chat", accelerator: "CommandOrControl+N", click: () => openSession("commander") },
+      { type: "separator" },
+      { label: "Close window", accelerator: "CommandOrControl+W", click: () => win?.close() },
+      { label: "Quit AXA", accelerator: "CommandOrControl+Q", click: () => quitAll("the window menu") },
+    ] },
+    { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    { label: "View", submenu: [{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }, { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }] },
+  ]));
+}
+app.on("before-quit", () => { if (!quitting) { quitting = true; log("quit (system)"); stopEverything(); setTimeout(() => app.exit(0), 3000).unref(); } });
+app.on("will-quit", () => { try { globalShortcut.unregisterAll(); } catch { /* fine */ } });
+app.on("window-all-closed", () => { if (quitting) app.quit(); /* else: stay in the tray */ });
 

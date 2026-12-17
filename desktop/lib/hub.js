@@ -33,7 +33,7 @@ function isHubPage(url, hub) {
 
 /**
  * Where the token may be, most specific first.
- * @param {{ env?: NodeJS.ProcessEnv, platform?: string, config?: { tokenFile?: string }, wsl?: { distro: string, home: string } | null }} o
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, config?: { tokenFile?: string }, wsl?: { distro: string, home: string } | { distro: string, home: string }[] | null }} o
  * @returns {string[]}
  */
 function tokenCandidates({ env = process.env, platform = process.platform, config = {}, wsl = null } = {}) {
@@ -61,7 +61,13 @@ function wslPath(distro, linuxPath, share = "wsl.localhost") {
 
 /** @typedef {(cmd: string, args: string[], cb: (err: Error | null, out: string) => void) => void} Run */
 /** @type {Run} */
-const runExe = (cmd, args, cb) => { execFile(cmd, args, { timeout: 8000, windowsHide: true, encoding: "buffer" }, (e, out) => cb(e, decode(out))); };
+const runExe = (cmd, args, cb) => {
+  const child = execFile(cmd, args, { timeout: 8000, windowsHide: true, encoding: "buffer" }, (e, out) => { children.delete(child); cb(e, decode(out)); });
+  children.add(child);
+};
+/** wsl.exe lookups still running (killed when AXA quits, so none outlive it) */
+const children = new Set();
+const killChildren = () => { for (const c of children) { try { c.kill(); } catch { /* gone */ } } children.clear(); };
 /** wsl.exe prints UTF-16LE for its own messages (-l) and UTF-8 for programs it runs. @param {any} b */
 function decode(b) {
   if (!b || !b.length) return "";
@@ -148,4 +154,4 @@ async function readSessions(hub, token, doFetch = fetch) {
   }
 }
 
-module.exports = { DEFAULT_URL, TOKEN_NAME, hubUrl, isHubPage, tokenCandidates, wslPath, findWsl, parseDistros, decode, readTokenViaWsl, readToken, readSessions };
+module.exports = { DEFAULT_URL, TOKEN_NAME, hubUrl, isHubPage, tokenCandidates, wslPath, findWsl, killChildren, parseDistros, decode, readTokenViaWsl, readToken, readSessions };
