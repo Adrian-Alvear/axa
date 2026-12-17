@@ -63,9 +63,11 @@
         <textarea id="input" rows="1" placeholder="Message AXA…" spellcheck="true"></textarea>
         <div class="compose-bar">
           <button type="button" class="icon-btn" id="attach" title="Attach files (coming soon)" aria-label="Attach files" disabled><svg viewBox="0 0 20 20"><path d="M14.5 9.5l-5 5a3 3 0 01-4.2-4.2l6-6a2 2 0 012.8 2.8l-6 6a1 1 0 01-1.4-1.4l5-5"/></svg></button>
+          <button type="button" class="model-btn" id="model-btn" aria-haspopup="menu" aria-expanded="false" title="Change the model" hidden><span id="model-name">Model</span><svg viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button>
           <span id="compose-note"></span>
           <button type="submit" id="send" aria-label="Send" disabled><svg viewBox="0 0 20 20"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg></button>
         </div>
+        <div id="model-menu" class="popover model-menu" role="menu" hidden></div>
       </form>
       <div class="fine">AXA's sessions can make mistakes. Check what they change before you ship it.</div>
     </div>

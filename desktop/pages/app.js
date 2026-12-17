@@ -24,6 +24,8 @@
     loaded: false, // the hub's first answer has come in (until then: a skeleton)
     queue: new Map(), flushing: new Set(), lastSent: new Map(), usage: null,
     history: new Map(), // chat id -> every message seen (today's hub sends only the latest 50)
+    line: new Map(), // session id -> what its status line says (model, effort, context, limits)
+    switching: new Map(), // session id -> { model, effort, at }: a model change on its way
     older: new Map(), // session id -> { items: older transcript items, done: no more before them }
   };
   try { for (const [id, list] of JSON.parse(localStorage.getItem("axa.queue") || "[]")) if (Array.isArray(list) && list.length) st.queue.set(String(id), list.map(String)); } catch { /* none */ }
@@ -392,7 +394,8 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     st.items = []; st.itemsKey = ""; st.declining = null; st.artifact = null; st.preview = null;
     $("compose-wrap").hidden = false;
     $("conv").classList.add("dim");
-    renderSide(); renderTop(); renderQueue(); renderStatus(); loadItems(); renderPanel(true);
+    renderSide(); renderTop(); renderQueue(); renderStatus(); renderModel(); loadItems(); renderPanel(true);
+    if (id) loadLine(id);
     if (id) axa.focus(id);
     $("input").focus();
   }
@@ -705,7 +708,7 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
       const all = (r.data.sessions || []).slice().sort((/** @type {any} */ a, /** @type {any} */ b) => (b.cost || 0) - (a.cost || 0));
       const mine = all.find((/** @type {any} */ x) => x.id === s.id);
       const top = Math.max(0.01, ...all.map((/** @type {any} */ x) => x.cost || 0));
-      const limits = Array.isArray(r.data.limits) ? r.data.limits : [];
+      const limits = V.limitsOf(r.data, st.line.get(s.id) || [...st.line.values()][0] || null).map((/** @type {any} */ x) => ({ label: x.label, used: x.used, resets: resetText(x.resets).replace(/^, resets /, "") }));
       put(`<section class="sec"><h4 class="sec-h">This session</h4><div class="kv"><div class="card"><b>${mine ? Number(mine.tokens || 0).toLocaleString() : "–"}</b><span>tokens${mine && mine.model ? ` · ${esc(mine.model)}` : ""}</span></div><div class="card"><b>${mine ? `$${Number(mine.cost || 0).toFixed(2)}` : "–"}</b><span>cost (estimate)</span></div></div></section>
 <section class="sec"><h4 class="sec-h">Limits</h4>${limits.length ? `<div class="card limits">${limits.map((/** @type {any} */ l) => `<div><div class="lh"><b>${esc(l.label)}</b><span>${Math.round((l.used || 0) * 100)}% used · resets ${esc(l.resets || "")}</span></div><div class="meter${(l.used || 0) > 0.8 ? " warn" : ""}"><i data-w="${Math.round((l.used || 0) * 100)}"></i></div></div>`).join("")}</div>` : `<p class="panel-note">${esc(r.data.limits_text || "No limit data.")}</p>`}</section>
 <section class="sec"><h4 class="sec-h">All sessions<span>$${Number(r.data.total_cost || 0).toFixed(2)} total (estimate)</span></h4><table class="utable"><tbody>${all.map((/** @type {any} */ x) => `<tr class="${x.id === s.id ? "mine" : ""}"><td>${esc(x.name || x.id)}<span class="ub" data-w="${Math.round((100 * (x.cost || 0)) / top)}"></span></td><td>${Number(x.tokens || 0).toLocaleString()}</td><td>$${Number(x.cost || 0).toFixed(2)}</td></tr>`).join("")}</tbody></table></section>`);
@@ -837,6 +840,21 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   $("panel-btn").onclick = () => setPanel(!st.panel.open);
   $("panel-close").onclick = () => setPanel(false);
   $("me").onclick = () => { $("settings").hidden = !$("settings").hidden; if (!$("settings").hidden) requestAnimationFrame(moveSegInd); };
+  $("model-btn").onclick = (e) => {
+    e.stopPropagation();
+    const m = $("model-menu"), open = m.hidden;
+    m.hidden = !open; $("model-btn").setAttribute("aria-expanded", String(open));
+    if (open) { renderModelMenu(); const s = modelTarget(); if (s) loadLine(s.id); }
+  };
+  $("model-menu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const b = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-model],[data-effort]"));
+    const s = modelTarget();
+    if (!b || !s) return;
+    if (b.dataset.model) { switchModel(s.id, b.dataset.model); $("model-menu").hidden = true; $("model-btn").setAttribute("aria-expanded", "false"); }
+    else if (b.dataset.effort) { switchModel(s.id, undefined, b.dataset.effort); renderModelMenu(); }
+  });
+  document.addEventListener("click", () => { if (!$("model-menu").hidden) { $("model-menu").hidden = true; $("model-btn").setAttribute("aria-expanded", "false"); } });
   $("set-tray").onchange = (e) => saveSettings({ keepInTray: /** @type {HTMLInputElement} */ (e.target).checked });
   $("quit").onclick = () => axa.quit();
   $("queue").addEventListener("click", async (e) => {
@@ -945,15 +963,20 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   function renderStatus() {
     const s = st.view === "inbox" ? find(st.focus) : session() || V.commander(st.sessions);
     const u = st.usage, us = u && Array.isArray(u.sessions) && s ? u.sessions.find((/** @type {any} */ x) => x.id === s.id || x.name === s.name) : null;
-    const model = (s && s.model) || (us && us.model) || "";
-    $("sb-model").textContent = MODEL(model);
-    $("sb-model").hidden = !model;
-    const ctx = s && s.context && s.context.max ? s.context.used / s.context.max : null;
-    meter("sb-context", ctx, ctx === null ? "" : `${Math.round(ctx * 100)}%`, s && s.context ? `${Math.round(s.context.used / 1000)}k of ${Math.round(s.context.max / 1000)}k tokens of context used` : "");
-    const lim = u && Array.isArray(u.limits) ? u.limits : [];
-    meter("sb-limit", lim[0] ? lim[0].used : null, "", lim[0] ? `${lim[0].label}: ${Math.round(lim[0].used * 100)}% used, resets ${lim[0].resets}` : "");
-    meter("sb-week", lim[1] ? lim[1].used : null, "", lim[1] ? `${lim[1].label}: ${Math.round(lim[1].used * 100)}% used, resets ${lim[1].resets}` : "");
-    if (!lim.length && u && u.limits_text) { $("sb-limit").hidden = false; /** @type {HTMLElement} */ ($("sb-limit").querySelector("b")).textContent = String(u.limits_text).replace(/^.*?:\s*/, ""); }
+    const mo = s ? modelOf(s) : null;
+    $("sb-model").textContent = mo && mo.model ? `${mo.model.name}${mo.effort ? ` · ${mo.effort}` : ""}` : (us && us.model ? MODEL(us.model) : "");
+    $("sb-model").hidden = !$("sb-model").textContent;
+    // context: the session's status line (live hub), else the proposed context field
+    const l = s ? st.line.get(s.id) : null;
+    const ctx = l && l.context ? l.context.pct / 100 : s && s.context && s.context.max ? s.context.used / s.context.max : null;
+    const cu = l && l.context && l.context.max ? l.context : s && s.context && s.context.max ? { used: s.context.used, max: s.context.max } : null;
+    meter("sb-context", ctx, ctx === null ? "" : `${Math.round(ctx * 100)}%`, cu ? `${kTok(cu.used)} of ${kTok(cu.max)} tokens of context used` : "Context used");
+    // the account's limits: the hub's numbers, else any session's status line; no data, no bar
+    const lims = V.limitsOf(u, l || [...st.line.values()][0] || null);
+    for (const [el, key] of /** @type {const} */ ([["sb-limit", "five"], ["sb-week", "week"]])) {
+      const x = lims.find((/** @type {any} */ y) => y.key === key);
+      meter(el, x ? x.used : null, "", x ? `${x.label}: ${Math.round(x.used * 100)}% used${resetText(x.resets)}` : "");
+    }
     const cost = u && typeof u.total_cost === "number" ? u.total_cost : null;
     $("sb-cost").hidden = cost === null;
     $("sb-cost").innerHTML = cost === null ? "" : `<span class="lbl">Spent</span>$${cost.toFixed(2)}`;
@@ -964,6 +987,76 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     $("sb-queue").hidden = !q;
     $("sb-queue").textContent = q ? `${q} queued` : "";
   }
+  const kTok = (/** @type {number} */ n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
+  /** ", resets at 23:10" / ", resets Mon 09:00" / ", resets 11:00 PM" @param {number | string | null} r */
+  function resetText(r) {
+    if (!r) return "";
+    if (typeof r === "string") return `, resets ${r.replace(/^at\s+/i, "")}`;
+    const d = new Date(r), now = new Date(), time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    if (d.toDateString() === now.toDateString()) return `, resets at ${time}`;
+    return `, resets ${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  }
+
+  // ---------- the model of a conversation, and changing it ----------
+  /** @param {any} s @returns {{ model: any, effort: string }} */
+  function modelOf(s) {
+    const l = st.line.get(s.id), u = st.usage && Array.isArray(st.usage.sessions) ? st.usage.sessions.find((/** @type {any} */ x) => x.id === s.id) : null;
+    return { model: (l && l.model) || V.modelInfo(s.model || (s.usage && s.usage.model) || (u && u.model)), effort: (l && l.effort) || s.effort || "" };
+  }
+  /** Read a session's status line (the CLI prints its model, effort and context there). @param {string} id */
+  async function loadLine(id) {
+    const r = await axa.get(`/api/terms/${id}/screen?lines=12`);
+    if (!r.ok || !r.data) return;
+    const l = V.parseStatusLine(r.data.screen);
+    if (!l) return;
+    st.line.set(id, l);
+    const sw = st.switching.get(id);
+    if (sw && l.model && l.model.id === sw.model && (!sw.effort || !l.model.effort || l.effort === sw.effort)) st.switching.delete(id);
+    else if (sw && Date.now() - sw.at > 30_000) { st.switching.delete(id); sw.failed = true; }
+    renderModel(); renderStatus();
+  }
+  const modelTarget = () => (st.view === "chat" ? session() || V.commander(st.sessions) : null);
+  function renderModel() {
+    const s = modelTarget(), b = $("model-btn");
+    b.hidden = !s || s.alive === false;
+    if (b.hidden) { $("model-menu").hidden = true; return; }
+    const sw = st.switching.get(s.id), mo = modelOf(s);
+    b.classList.toggle("switching", !!sw);
+    $("model-name").textContent = sw ? `Switching to ${(V.modelInfo(sw.model) || { name: "…" }).name}…` : mo.model ? `${mo.model.name}${mo.effort ? ` · ${mo.effort}` : ""}` : "Model";
+    if (!$("model-menu").hidden) renderModelMenu();
+  }
+  function renderModelMenu() {
+    const s = modelTarget();
+    if (!s) return;
+    const mo = modelOf(s), sw = st.switching.get(s.id);
+    const cur = sw ? V.modelInfo(sw.model) : mo.model, eff = sw ? sw.effort || mo.effort : mo.effort;
+    const busyNow = busy(s);
+    $("model-menu").innerHTML = `<div class="mh">Model</div>`
+      + V.MODELS.map((/** @type {any} */ m) => `<button class="mi" role="menuitemradio" aria-checked="${cur && cur.id === m.id}" data-model="${m.id}"><span>${esc(m.name)}<small>${esc(m.id)}</small></span>${cur && cur.id === m.id ? I.check : "<span></span>"}</button>`).join("")
+      + `<div class="mh">Effort</div><div class="effort">${V.EFFORTS.map((/** @type {string} */ e) => `<button data-effort="${e}" class="${eff === e ? "on" : ""}"${cur && !cur.effort ? " disabled" : ""}>${e}</button>`).join("")}</div>`
+      + `<div class="note">${cur && !cur.effort ? `${esc(cur.name)} has no effort setting. ` : ""}Sent to ${esc(s.mode === "axa" ? "AXA" : s.name)} as /model and /effort${busyNow ? "; it's busy, so the change is queued until it finishes" : ""}.</div>`;
+  }
+  /** @param {string} id @param {string} [modelId] @param {string} [effort] */
+  async function switchModel(id, modelId, effort) {
+    const s = find(id);
+    if (!s) return;
+    const mo = modelOf(s), cmds = [];
+    const target = V.modelInfo(modelId || (mo.model && mo.model.id));
+    if (modelId && (!mo.model || mo.model.id !== modelId)) cmds.push(`/model ${modelId}`);
+    if (effort && effort !== mo.effort && target && target.effort) cmds.push(`/effort ${effort}`);
+    if (!cmds.length) return;
+    st.switching.set(id, { model: target ? target.id : modelId, effort: effort || "", at: Date.now() });
+    renderModel();
+    // the CLI's own commands, through the hub's send; while it works they wait in the queue like any message
+    for (const c of cmds) {
+      if (busy(find(id))) { enqueue(id, c); continue; }
+      const r = await axa.send(id, c);
+      if (!r.ok) enqueue(id, c);
+      await new Promise((res) => setTimeout(res, 700));
+    }
+    for (const ms of [1200, 3500, 8000]) setTimeout(() => loadLine(id), ms);
+  }
+
   let usageAt = 0;
   async function loadUsage() {
     if (Date.now() - usageAt < 15_000) return;
@@ -978,7 +1071,8 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     const first = !st.loaded;
     st.loaded = true;
     if (first && st.view === "chat" && !st.current) { openCommander(); }
-    renderSide(); renderTop(); renderStatus(); renderQueue(); flushQueues(); loadUsage();
+    renderSide(); renderTop(); renderStatus(); renderQueue(); renderModel(); flushQueues(); loadUsage();
+    if (first) { const t = modelTarget(); if (t) loadLine(t.id); }
     if (st.current && !session()) st.current = null;
     const s = session();
     loadApprovals();
@@ -999,6 +1093,7 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   axa.onOpenSession((/** @type {string} */ id) => (id === "commander" ? openCommander() : id === "inbox" ? openInbox() : open(id)));
   axa.onAlert((/** @type {{ kind: string }} */ a) => { if (a && a.kind === "needs" && st.settings.sound) chime(); });
   setInterval(() => { renderRecents(); renderTop(); if (st.panel.open && st.panel.tab === "terminal") renderPanel(); }, 2500);
+  setInterval(() => { const t = modelTarget(); if (t && t.alive !== false) loadLine(t.id); }, 8000);
   setInterval(() => { if (st.current && st.view === "chat") loadItems(); if (st.panel.open && st.panel.tab === "overview") { const s = panelSession(); if (s && V.statusInfo(s).key === "working") renderPanel(); } }, 5000);
 
   (async () => {
