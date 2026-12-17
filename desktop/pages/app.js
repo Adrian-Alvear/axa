@@ -792,12 +792,15 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
       const since = key === "working" ? x.last_event_at || x.turn_start : key === "needs" ? x.wait_since || x.last_event_at : x.last_event_at;
       const out = linkOut.get(x.id);
       const helpers = Array.isArray(x.helpers) ? x.helpers.slice(-6) : [];
+      // room for tickets (axa/tickets defines the fields in docs/tickets/DESIGN.md): { id, title, status } each
+      const tickets = Array.isArray(x.tickets) ? x.tickets.filter((/** @type {any} */ k) => k && (k.id || k.title)).slice(0, 8) : [];
       return `<li class="tm-item" data-team-row="${esc(x.id)}" data-k="${key}"><button class="tm-row k-${key}" data-open="${esc(x.id)}" title="${esc(x.last_report ? `Last report: ${String(x.last_report).slice(0, 600)}` : `Open ${x.name}`)}">
 <span class="dot ${info.key === "exited" ? "exited" : key === "idle" ? "idle" : info.key}"></span>
 <span class="tm-main"><span class="tm-name"><b>${esc(x.mode === "axa" ? "AXA (commander)" : x.name || x.id)}</b><span class="tm-proj">${esc(V.projectOf(x, st.projects) || "")}</span>${out ? `<span class="tm-link" title="${esc(out.text || "")}">→ ${esc(out.to_name || out.to)}</span>` : ""}</span>
 <span class="tm-now">${esc(now1)}</span>
 ${g && g.goal ? `<span class="tm-goal" title="${esc(g.goal)}"><span class="t">${esc(g.goal)}</span>${g.total ? `<span class="tm-prog"><i data-w="${Math.round((100 * g.done) / g.total)}"></i></span><span class="n">${g.done}/${g.total}</span>` : ""}</span>` : ""}</span>
 <span class="tm-side"><span class="tm-el" title="${key === "working" ? "On this step for" : "Since"}">${since ? esc(V.dur(now - since)) : ""}</span>${mo.model ? `<span>${esc(mo.model.name)}</span>` : ""}<span title="Today: tokens and estimated cost">${tok ? `${esc(kTok(tok))}${costToday != null ? ` · $${costToday.toFixed(2)}` : ""}` : cost != null ? `$${Number(cost).toFixed(2)}` : ""}</span></span></button>
+${tickets.length ? `<div class="tm-tickets"><span class="tk-h">Tickets</span><ul>${tickets.map((/** @type {any} */ k) => `<li class="tk-${esc(String(k.status || "open").toLowerCase().replace(/[^a-z]+/g, "-"))}"><code>${esc(String(k.id || ""))}</code><span class="t">${esc(String(k.title || ""))}</span><span class="s">${esc(String(k.status || "open"))}</span></li>`).join("")}</ul></div>` : ""}
 ${helpers.length ? `<ul class="tm-helpers">${helpers.map((/** @type {any} */ h) => `<li class="${h.status === "running" ? "run" : "fin"}"><span class="dot ${h.status === "running" ? "working" : "done"}"></span><b>${esc(String(h.type || "helper").split(":").pop())}</b><span class="d">${esc(h.desc || "")}</span><span class="s">${h.status === "running" ? `running ${esc(V.dur(now - (h.start || now)))}` : esc(h.status || "done")}</span></li>`).join("")}</ul>` : ""}</li>`;
     };
     const body = groups.map((/** @type {any} */ gr) => `<section class="tm-group"><h4 class="sec-h">${esc(gr.label)}<span>${gr.sessions.length}</span></h4><ul class="tm-list">${gr.sessions.map(row).join("")}</ul></section>`).join("");

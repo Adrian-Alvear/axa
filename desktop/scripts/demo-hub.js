@@ -71,8 +71,12 @@ function demoState(now = Date.now()) {
     { id: "t3", name: "web-app: release beta", mode: "claude", alive: true, status: "waiting", awaiting_permission: true, doing: "needs approval · Bash npm publish --tag beta", choices: PROMPTS.t3, cwd: P("web-app"), created: m(50), last_event_at: m(1), started: true, wait_since: m(1) },
     { id: "t7", name: "mobile: release 3.2", mode: "claude", alive: true, status: "waiting", awaiting_permission: true, doing: "needs approval · Bash git push origin main --follow-tags", choices: PROMPTS.t7, cwd: P("mobile"), created: m(70), last_event_at: m(4), started: true, wait_since: m(4) },
     { id: "t8", name: "infra: clean rebuild", mode: "claude", alive: true, status: "waiting", awaiting_permission: true, doing: "needs approval · Bash rm -rf build/ dist/ .cache/", choices: PROMPTS.t8, cwd: P("infra"), created: m(20), last_event_at: m(7), started: true, wait_since: m(7) },
-    { id: "t2", name: "api-server: rate limits", mode: "claude", alive: true, status: "working", doing: "Running the test suite", tool: "Bash", cwd: P("api-server"), created: m(35), last_event_at: m(0.2), started: true, turn_start: m(6) },
-    { id: "t6", name: "data-pipeline: backfill", mode: "claude", alive: true, status: "working", doing: "Editing src/jobs/backfill.ts", cwd: P("data-pipeline"), created: m(90), last_event_at: m(2), started: true },
+    { id: "t2", name: "api-server: rate limits", mode: "claude", alive: true, status: "working", doing: "Running the test suite", tool: "Bash", cwd: P("api-server"), created: m(35), last_event_at: m(1.6), started: true, turn_start: m(6),
+      // helpers as the hub reports them (events.mjs), and tickets as axa/tickets may (docs/tickets/DESIGN.md)
+      helpers: [{ id: "h1", type: "general-purpose", desc: "Load-test the limiter on staging", status: "done", start: m(14), at: m(9), calls: 18 }, { id: "h2", type: "axa:reviewer", desc: "Review the limiter diff", status: "running", start: m(2.5), at: m(0.3), calls: 6 }],
+      tickets: [{ id: "API-142", title: "Per-key rate limits", status: "in progress" }, { id: "API-151", title: "Document the 429 response", status: "open" }] },
+    { id: "t6", name: "data-pipeline: backfill", mode: "claude", alive: true, status: "working", doing: "Editing src/jobs/backfill.ts", cwd: P("data-pipeline"), created: m(90), last_event_at: m(2), started: true,
+      helpers: [{ id: "h3", type: "Explore", desc: "Find every job that writes the events table", status: "running", start: m(1.2), at: m(0.1), calls: 11 }] },
     { id: "t4", name: "docs: API reference", mode: "claude", alive: true, status: "done", last_report: "Regenerated the API reference and fixed 4 broken links.", cwd: P("docs"), created: m(180), last_event_at: m(38), started: true },
     { id: "t5", name: "billing: invoice migration", mode: "claude", alive: true, status: "failed", error: "Tests failed: 3 of 128 (invoice totals off by one cent)", cwd: P("billing"), created: m(300), last_event_at: m(95), started: true },
   ];
@@ -436,6 +440,8 @@ function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"
         limits: { five_hour: { pct: 41, resets_at: Date.now() + 130 * 60_000 }, seven_day: { pct: 23, resets_at: Date.now() + 3 * 86_400_000 }, age_ms: 60_000, label: "official" },
       });
     }
+    // handoffs between sessions (supervisor.mjs listLinks)
+    if (route === "GET /api/chains") return json(200, legacy ? [] : [{ id: "k1", from: "t2", to: "t4", from_name: "api-server: rate limits", to_name: "docs: API reference", text: "When the limits land, document the 429 response and the X-RateLimit headers." }]);
     if (route === "GET /api/notifications") return json(200, { items: [], total: 0 });
     if (route === "GET /api/approvals") {
       if (legacy) return json(404, {});

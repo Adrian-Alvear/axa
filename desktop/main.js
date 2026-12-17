@@ -512,8 +512,15 @@ async function tour(dir) {
       await js(`document.querySelector('[data-artifact$="CHANGELOG.md"]')?.click()`); await shot(`15-artifact-markdown-preview-${theme}`, 1800);
       await page("artifact(null)");
       await page(`tab("previews")`); await shot(`16-panel-previews-${theme}`, 2600);
+      await js(`document.querySelector('#preview-width [data-width="phone"]')?.click()`); await shot(`25-preview-phone-width-${theme}`, 1200);
+      await js(`document.querySelector('#preview-width [data-width="desktop"]')?.click()`);
       await page("width(560)");
       await openId("t4"); await page(`tab("screenshots")`); await shot(`17-panel-empty-state-${theme}`);
+      // the team overview: the commander's default tab, then filtered to one project
+      await openId("commander"); await page("width(600)"); await shot(`23-team-overview-${theme}`, 2200);
+      await js(`(() => { const s = document.getElementById("team-project"); if (s) { s.value = "api-server"; s.dispatchEvent(new Event("change", { bubbles: true })); } })()`); await shot(`24-team-filtered-${theme}`, 900);
+      await js(`(() => { const s = document.getElementById("team-project"); if (s) { s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); } })()`);
+      await page("width(560)");
       await page("setPanel(false)");
       await openId("t2"); await js(`(() => { const i = document.getElementById("input"); i.value = "When the suite is green, open the pull request and ask Sam to review."; document.getElementById("composer").requestSubmit(); i.value = "Also add the limits to the API docs."; document.getElementById("composer").requestSubmit(); })()`);
       await shot(`19-queued-messages-${theme}`);
