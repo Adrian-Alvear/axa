@@ -1,139 +1,289 @@
 # AXA desktop: design
 
-A calm, chat-first desktop app for AXA. It follows the layout people know from desktop chat apps
-(sidebar of conversations, one conversation in the middle, a composer at the bottom), with AXA's own
-name, logo, colours and words. It replaces prototype v0, which put the AXA web console in a window
-(commit "Desktop: prototype v0 (console wrapper)").
+A calm, chat-first desktop app for AXA. It follows the layout people know from desktop chat apps:
+a sidebar of conversations, one conversation in the middle, a composer at the bottom, and a side panel
+for details. It uses AXA's own name, logo, colours and words. It replaced prototype v0, which put the
+AXA web console in a window (commit "Desktop: prototype v0 (console wrapper)").
 
-Screenshots, made with the demo hub (`desktop/scripts/demo-hub.js`) by `AXA.exe --tour`. None of them
-uses the live daemon:
+**v2** (this version) adds:
+- a redesigned **Needs you** experience: a plain-words card, risk levels, AXA's recommendation, and a
+  global inbox;
+- a **richer right panel** with seven tabs;
+- a **neutral graphite palette**, light and dark;
+- a **new logo**, picked from three options.
+
+All screenshots were made with the demo hub (`desktop/scripts/demo-hub.js`) by `AXA.exe --tour`.
+None of them uses the live daemon. Every view exists in light and dark: `shots/v2/<nn>-<view>-light.png`
+and `-dark.png`.
 
 | | |
 |---|---|
-| ![Commander chat, light](shots/1-commander-light.png) | ![Session transcript, light](shots/2-session-transcript-light.png) |
-| ![Needs you, light](shots/3-needs-you-light.png) | ![Needs you, dark](shots/4-needs-you-dark.png) |
-| ![Changes panel, dark](shots/5-session-changes-dark.png) | ![Commander reply, dark](shots/6-commander-reply-dark.png) |
-| ![Daemon down, dark](shots/7-daemon-down-dark.png) | ![Daemon down, light](shots/8-daemon-down-light.png) |
+| ![Commander, dark](shots/v2/01-commander-dark.png) | ![A session, light](shots/v2/02-session-light.png) |
+| ![Needs you card, light](shots/v2/03-needs-you-card-light.png) | ![Decline with a reason, light](shots/v2/04-needs-you-decline-light.png) |
+| ![Needs you inbox, dark](shots/v2/05-needs-you-inbox-dark.png) | ![Overview, light](shots/v2/06-panel-overview-light.png) |
+| ![Changes, light](shots/v2/07-panel-changes-light.png) | ![Changes split, dark](shots/v2/08-panel-changes-split-dark.png) |
+| ![Screenshots, light](shots/v2/11-panel-screenshots-light.png) | ![Before and after, dark](shots/v2/12-screenshots-compare-dark.png) |
+| ![Artifacts, light](shots/v2/13-panel-artifacts-light.png) | ![HTML artifact, dark](shots/v2/14-artifact-html-preview-dark.png) |
+| ![Previews, dark](shots/v2/16-panel-previews-dark.png) | ![Usage, dark](shots/v2/10-panel-usage-dark.png) |
+| ![Terminal, light](shots/v2/09-panel-terminal-light.png) | ![Empty state, dark](shots/v2/17-panel-empty-state-dark.png) |
+| ![Daemon down, light](shots/v2/18-daemon-down-light.png) | ![Logo options](shots/v2/00-logo-options.png) |
+
+v1's screenshots are still in `shots/`.
 
 ## Layout
 
-**Left sidebar** (272 px, can be hidden with Ctrl+B)
-- AXA logo and name at the top.
-- **New chat**: opens the conversation with the AXA commander. If no commander is running, sending
-  the first message starts one (`POST /api/terms {mode:"axa"}`).
-- **Search** (Ctrl+K): filters projects and sessions by name, project and current step.
-- **Projects**: the projects AXA knows (`GET /api/projects`), with how many live sessions each has.
-  Clicking a project filters Recents to it and shows **+ New session** for that project.
-- **Recents**: every session except the commander, shown as a conversation: name (without the
-  project prefix), project, a status dot with a word (working, needs you, done, failed, ended) and a
-  relative time. Sessions that need you sort first, then the newest. Both sections collapse.
-- At the bottom: **You**, the connection state ("Connected to AXA" / "AXA isn't running" / "Locked")
-  and a settings popover: theme (Auto / Light / Dark), notifications, launch at login, the global
-  shortcut, which hub it talks to.
+**Left sidebar** (268 px, hidden with Ctrl+B)
+- The AXA mark and name. Next to them, the **Needs you pill**: an amber pill with the number of requests
+  waiting across all sessions. It shows only when that number is above zero, and opens the inbox (Ctrl+J).
+- **New chat** (Ctrl+N) opens the AXA commander. If no commander is running, the first message starts
+  one (`POST /api/terms {mode:"axa"}`).
+- **Search** (Ctrl+K) filters projects and sessions by name, project and current step.
+- **Projects**: the projects AXA knows, with how many live sessions each has. Clicking one filters
+  Recents and offers **+ New session** there.
+- **Recents**: every session except the commander. Each row has its name, project, a status dot with a
+  word, and a relative time. Sessions that need you come first, then the newest.
+- At the bottom: **You**, the connection state, and settings:
+  - theme (Auto / Light / Dark);
+  - notifications;
+  - **Sound when something needs you**, with a Play button to hear it;
+  - launch at login;
+  - the global shortcut;
+  - which hub it talks to.
 
-**Main pane: one conversation**
-- A centred column (max 760 px), roomy type (15 px / 1.6, system UI font).
-- Your messages are soft bubbles on the right. Replies have the AXA mark and render Markdown:
-  headings, lists, tables, quotes, links (opened in the browser), inline code, and code blocks with a
-  language label and a Copy button.
-- **Thinking** and **tool steps** are quiet collapsible rows. Consecutive steps fold into one line
-  such as "Searched · Read 2 files", which expands to each step (tool and target, and result if known).
-- While a session works, a small spinner row shows its current step. The last reply grows as it streams.
-- **Needs you card**: when a session waits for approval (status `waiting` or `needs_trust`), an amber
-  card appears inline at the end of its conversation. It shows the request as the session sees it, and
-  each option as a button (keys 1–9 work too). The first option is the primary button. The app answers
-  through the same API the web console uses. If the prompt changed in the meantime, the hub refuses
-  and the card shows why.
-- The commander's empty state: a greeting, a one-line summary ("2 sessions need you · 3 working") and
-  three suggestion chips.
+**Main pane**: one conversation, or the Needs you inbox.
+- **Conversation**:
+  - A centred column, 760 px at most. Your messages are soft bubbles on the right. Replies carry the AXA
+    mark and render Markdown, with code blocks that have a Copy button.
+  - Thinking and tool steps are quiet rows that fold away, for example "Wrote 2 files · Edited 2 files".
+  - While a session works, a small spinner shows its current step.
+- **Composer**: Enter sends, Shift+Enter adds a new line. Attach is shown but waits on API 7. A note says
+  why the composer is off, or what will happen with your message.
 
-**Composer**: a rounded multiline box (Enter sends, Shift+Enter adds a new line, it grows to 40% of the
-window), a send button, and an attach button that is shown but disabled until attachments exist. A
-note line says why the composer is off (the session waits on a request, it has ended, AXA is down) or
-what will happen (the session is working and gets your message as it goes).
+**Right panel**: see "The right panel" below. The **daemon-down / locked** pages are unchanged in
+behaviour and now use the new palette and logo.
 
-**Right panel** (optional, per session): **Changes** (the session's git diff, coloured), **Terminal**
-(what its terminal shows now, refreshed every 3 s, read-only), **Usage** (this session's tokens and
-estimated cost, the account's limits).
+## Needs you
 
-**Daemon down / locked**: a full-window page that explains it in one line, says how to fix it (`axa` in
-WSL; `axa web` once if the key is missing), retries on its own every few seconds, and has a Retry button.
-One missed poll doesn't swap the page out; two do.
+### The card
+
+When a session waits for approval (status `waiting` or `needs_trust`), a card appears at the end of its
+conversation. The same card is used in the inbox. Top to bottom:
+
+1. **Risk badge**, then the session's name and how long it has waited ("waiting for 4m").
+2. **What it wants, in plain words**, with the risky part highlighted in the risk colour. For example:
+   "Wants to **publish to npm**", "Wants to **push to main**", "Wants to **delete files**",
+   "Wants you to **trust this folder**".
+3. **Why**: the session's own one-line description, quoted ("Publish the beta build of
+   @acme/web-app to npm.").
+4. **What's at stake**, one line: "Anyone can install a published version, and npm never lets that
+   version number be used again."
+5. **AXA recommends**, when the commander has an opinion. For example: "Approve: the build and all
+   214 tests passed…" or "Hold off: CI on main has been red since 09:40…". When AXA recommends declining,
+   Approve loses its filled style and Decline is emphasised.
+6. **The exact command**, in a collapsible block with the risky words marked, and the folder it runs in.
+   It is open by default unless the request is safe.
+7. **Buttons**:
+
+   | Button | Key | Hub option it picks |
+   |---|---|---|
+   | **Approve** | A | the first plain yes |
+   | **Always allow …** | W | the option with "don't ask again"; the label is shortened to "Always allow npm publish commands in web-app" |
+   | **Decline…** | D | the "No" option |
+   | any other option | its number | that option |
+
+   Number keys 1–9 also still work.
+
+   **Decline…** opens a reason field ("Tell it what to do instead"). Enter sends and Esc cancels. The
+   app picks the "No, and tell Claude what to do differently" option, then sends the reason as the
+   session's next message once the prompt is gone.
+
+   If the prompt changed in the meantime, the hub refuses the answer, and the card shows why.
+
+### Risk levels
+
+| Level | Badge | Used for |
+|---|---|---|
+| **Safe** | green, shield | checks and reads (`npm test`, `git status`, `tsc`), file edits in the project, reading a web page |
+| **Review** | amber, eye | push a branch, install packages, admin or network commands, change permissions or schemas, commit/merge/rebase, delete build output only, trust a folder, edit secrets or CI files, and anything AXA can't classify |
+| **One-way door** | red, door | publish to npm, push to main, force-push, delete files, drop or delete database data, apply or destroy infrastructure, change a cluster, throw away uncommitted work, release or deploy |
+
+The rules live in `desktop/lib/approval.js`, with tests. When a command chains several steps, the
+riskiest step wins. When the hub provides `risk`, `action` or `why` itself, those win.
+
+### The inbox
+
+The **Needs you pill** opens a list of every waiting request across sessions, oldest first. Each request
+uses the full card, and the focused one has a ring around it. J/K or the arrow keys move between cards.
+A, W and D answer the focused card, and focus then moves to the next. Answered requests stay as quiet
+"Approved · web-app: release beta" rows for two minutes. With the panel open, it shows the focused
+request's session. When nothing waits, the inbox shows an empty state.
+
+### Sound
+
+Settings → "Sound when something needs you" plays a soft two-note chime, made with WebAudio (no audio
+files). The main process tells the page when a session starts waiting (`axa:alert`). With the chime
+on, the Windows toast for it is silent, so you don't hear two sounds. Off by default.
+
+## The right panel
+
+- Toggled with the panel button, **Ctrl+.**, or the **X** in its corner.
+- Resized by dragging its left edge; double-click the edge to reset it. It stays at least 340 px wide
+  and leaves the conversation at least 420 px.
+- Remembers whether it is open, its width, and the last tab (`localStorage`). The diff mode is
+  remembered too.
+- Tabs show counts when there is something to see (Changes 5, Screenshots 3, Artifacts 5, Previews 2).
+- Every tab has an **empty state** that says what will appear there. On today's hub, which lacks the
+  proposed endpoints, the empty state also names the endpoint it is waiting for.
+
+| Tab | What it shows | Data it needs |
+|---|---|---|
+| **Overview** | status and current step, branch, start time; the **goal**; **progress** (steps done / doing / waiting / failed / to do, with a bar); **files touched** with +/- (click one to open it in Changes); **checks** passed / failed / running with detail; **tokens and cost** | proposed `GET /api/terms/:id/overview` → `{ goal, branch, started, status, steps:[{text, state:"done"\|"doing"\|"waiting"\|"todo"\|"failed"}], files:[{path, status, added, removed}], checks:[{name, state:"pass"\|"fail"\|"running"\|"skipped", detail}], tokens, cost }`. **Today:** built from the session, its diff, and `/api/usage` (no steps or checks). |
+| **Changes** | a file list with status (A/M/D/R) and +/- counts; per file a foldable block with a +/- bar; **unified or split** view; line numbers; syntax colours (JS/TS, Python, shell, Go, Rust, CSS, JSON, YAML); "Collapse all"; long files capped at 800 lines | today's `GET /api/terms/:id/diff` (`{diff, untracked}`), parsed in `lib/diff.js` |
+| **Screenshots** | a gallery of images the session saved; click to enlarge (←/→ to step through, Esc to close, "show in folder"); **before/after pairs** found automatically, with **Compare** showing them side by side | proposed `GET /api/terms/:id/images` → `[{name, path, rel, w, h, at, caption?, pair?, side?:"before"\|"after"}]`. The hub would list the images in a `shots/` folder and those referenced in the transcript. Bytes come from `GET /api/terms/:id/file?path=` |
+| **Artifacts** | files the session produced (reports, docs, HTML pages, PDFs, packages and installers) with kind, size and age. Preview: images inline, Markdown rendered, HTML and PDF in a frame. Every file has **Open folder**. Installers and packages are never opened or run | proposed `GET /api/terms/:id/artifacts` → `[{name, path, rel, kind, bytes, at, note?}]`, plus `/file` |
+| **Previews** | live local pages the session runs (dev servers), embedded, with a picker when there are several, **Reload**, and "open in your browser" | proposed `GET /api/terms/:id/previews` → `[{url, title, port, since}]`. The hub would find listening ports among the session's processes. The app accepts only `http://localhost:<port>` / `127.0.0.1` |
+| **Terminal** | what the session's terminal shows now, **watch only**, refreshed every 2 s | today's `GET /api/terms/:id/screen?lines=60` |
+| **Usage** | this session's tokens, model and cost; limit meters; every session's tokens and cost with bars, sorted by cost | today's `GET /api/usage`, plus proposed `limits:[{label, used:0..1, resets}]` (today only `limits_text`) and `model` per session |
+
+### How the panel's files are shown, safely
+
+The page never fetches files itself. Images, HTML and PDFs load from `axa-file://s/<session>/<path>`,
+which the main process answers:
+- It fetches `GET /api/terms/:id/file?path=` from the hub, with the token. The hub serves only files it
+  listed for that session.
+- It allows only known types (images, HTML, Markdown, text, JSON, PDF), absolute paths without `..`,
+  and files up to 25 MB.
+- Every response carries `Content-Security-Policy: default-src 'none'; … ; sandbox`, so an HTML artifact
+  renders statically, with no scripts and no network.
+- Markdown and text come through `axa.text()` and are rendered by the app's own safe Markdown renderer.
+- **Open folder** works only for a path the hub listed. From Windows, it goes through
+  `\\wsl.localhost\<distro>\…`.
+
+Two more guards:
+- Preview frames are cross-origin, from loopback only.
+- Requests from the window, frames included, can never reach the hub's port. The main process cancels
+  them, so nothing in a preview can talk to AXA.
 
 ## Look and feel: AXA's own identity
 
-- **Name and mark**: "AXA" and AXA's own "A" icon (drawn in code, `desktop/lib/icons.js`).
-- **Colours**: AXA's palette, not a copy of anyone else's. The accent is the console's cyan.
-  - Light: cool slate background `#f6f8fa`, sidebar `#edf1f4`, ink `#13202a`, accent `#0b8fb3`.
-  - Dark: `#0e1419` / sidebar `#0a0f13`, ink `#e3edf2`, accent AXA cyan `#4fd8ff`.
-  - Status colours: working = accent (breathing), needs you = amber, done = green, failed = red,
-    ended = hollow grey.
-- **Type**: the OS's own UI font (Segoe UI Variable on Windows, the system font on macOS) and
-  Cascadia Code / the system monospace for code. No bundled or licensed fonts.
-- **Words**: plain AXA wording ("Your commander", "needs your approval", "AXA isn't running").
-- **Theme**: follows the OS by default; can be set to Light or Dark in settings (`nativeTheme`).
-- What is shared with Claude's desktop app is the pattern only (sidebar + conversation + composer).
-  The app uses none of Anthropic's or Claude's logos, names, illustrations, fonts or colours.
+### Colour tokens
+
+All colours live in `desktop/pages/tokens.css`. Both the app and the daemon-down page use them.
+
+- **Surfaces** are neutral graphite, not blue-tinted. They step up gently: sidebar, then main, then
+  panel, then cards and composer, then popovers.
+- **One accent**: AXA teal, used for the primary button, the working dot, focus rings and links. It is
+  not spread across the whole UI. Text-coloured buttons (New chat, Send) keep it rare.
+- **Status colours** are muted but clear. Each has a soft fill for badges and card backgrounds.
+
+| Token | Light | Dark | Used for |
+|---|---|---|---|
+| `--side` | `#f4f4f5` | `#121214` | sidebar |
+| `--bg` | `#fbfbfb` | `#18181b` | main pane |
+| `--panel` | `#f7f7f8` | `#1c1c1f` | right panel |
+| `--surface` | `#ffffff` | `#212125` | cards, composer, buttons |
+| `--raised` | `#ffffff` | `#27272c` | popovers |
+| `--sunken` | `#f1f1f3` | `#141416` | wells, recommendation box, empty-state icons |
+| `--text` / `--muted` / `--faint` | `#1c1c1f` / `#5d5d66` / `#8c8c95` | `#ececef` / `#a1a1aa` / `#72727b` | ink, secondary, tertiary |
+| `--line` / `--line2` | `#e6e6e9` / `#d6d6db` | `#2a2a2f` / `#38383e` | hairlines, control borders |
+| `--accent` | `#0f7490` | `#62b9d1` | the one accent |
+| `--needs` | `#a8650f` | `#d9a75e` | needs you, review risk |
+| `--done` | `#2f7d55` | `#79b993` | done, safe risk, passed checks |
+| `--failed` | `#b8463e` | `#df7f77` | failed, one-way door, failed checks |
+| `--ended` | `#9c9ca5` | `#6c6c75` | ended sessions |
+| `--add-*` / `--del-*` | soft green / soft red | the same, translucent | diff lines and line-number gutters |
+| `--syn-*` | key, str, num, com, fn, type | lighter tints | syntax colours |
+
+Radii are `--r-sm` 6, `--r` 10, `--r-lg` 14 and `--r-xl` 20 px. Shadows: `--shadow` for cards and
+`--shadow-lg` for popovers.
+
+### Type, words, theme
+
+- **Type**: the OS's own UI font (Segoe UI Variable on Windows) and Cascadia Code or the system
+  monospace. No bundled or licensed fonts.
+- **Words**: plain AXA wording ("Wants to publish to npm", "AXA recommends", "Nothing needs you").
+- **Theme**: follows the OS; Light or Dark can be forced in settings.
+
+### Logo
+
+Three options are in `docs/desktop/logo/`: SVGs, a side-by-side sheet, and one-line rationales.
+**Apex** is the default: an A as one stroke plus an accent point.
+- It is a graphite tile with a light glyph in the exe, taskbar and tray icons.
+- It is a bare mark in the text colour plus the accent inside the app.
+
+One definition (`desktop/lib/logo.js`) draws the SVGs, the in-app mark and the rasterised icons. One
+setting in `package.json` switches it everywhere. It shares nothing with Anthropic's or Claude's marks,
+names, illustrations, fonts or colours; only the layout pattern is shared.
 
 ## How it talks to the hub
 
-The app page (`desktop/pages/app.html`) is loaded from disk and makes no network calls itself.
-Strict CSP (`script-src 'self'`), sandboxed, context-isolated. Everything goes through
-`window.axa` (preload) to the main process. The main process accepts calls only from the app's own
-pages and checks each one (`desktop/lib/bridge.js`). It is the only client of the hub, on loopback,
-with the console token in memory.
+The app page (`desktop/pages/app.html`) is loaded from disk and makes no network calls of its own.
+- CSP: `script-src 'self'`, `style-src 'self'`, no inline styles; frames only from `axa-file:` and
+  loopback.
+- The page is sandboxed and context-isolated.
+- Everything goes through `window.axa` (`preload.js`) to the main process, which checks each request
+  (`desktop/lib/bridge.js`) and is the only client of the hub.
 
-| UI need | Hub API used (today's hub, read from `src/core/server.mjs`) |
+| UI need | Hub API |
 |---|---|
-| Sessions, statuses, the pending request and its options | `GET /api/terms` (each session has `status`, `doing`, `choices: {question, options:[{n,label}], cursor}` when waiting, `chat`, `worktree`, `last_event_at`) |
+| Sessions, statuses, the pending request | `GET /api/terms` (`status`, `doing`, `choices:{question, options:[{n,label}]}`, `wait_since`) |
+| Approval details and AXA's recommendation | proposed `GET /api/approvals` (below); without it, the card reads the session's `choices` |
 | Projects | `GET /api/projects` |
-| A conversation | `GET /api/chats/:chat/messages?limit=50` (text messages) + tool steps from `GET /events` (`PreToolUse` events with `terminal`, `tool`, `summary`) |
-| Live updates | `GET /events` (server-sent events: a `history` event, then one JSON line per hook event), and a `GET /api/terms` poll every 2.5 s |
-| Send a message | `POST /api/terms/:id/input {text, enter:true}` |
-| Answer a prompt | `POST /api/terms/:id/answer {n, label}`. The hub only lets the user's own clients answer (`fromUser`: a same-origin console page or `x-axa-client: tui`). The app sends `x-axa-client: tui` for now (see below). |
-| New chat / new session | `POST /api/terms {mode:"axa", cwd:"~"}` / `{mode:"claude", project}` |
-| Changes, terminal, usage | `GET /api/terms/:id/diff`, `GET /api/terms/:id/screen?lines=60`, `GET /api/usage` |
+| A conversation | proposed `GET /api/terms/:id/transcript`; today `GET /api/chats/:chat/messages` plus `PreToolUse` events from `GET /events` |
+| Live updates | `GET /events` (SSE) and a `GET /api/terms` poll every 2.5 s |
+| Send / answer / start | `POST /api/terms/:id/input`, `POST /api/terms/:id/answer {n,label}` (with `x-axa-client: tui` for now), `POST /api/terms` |
+| Panel | see the table in "The right panel" |
 
-The page may read only the paths listed above (an allowlist with exact patterns), and may write only
-three actions: send, answer, start. A request from any other page, a bad id, an empty or oversized
-message, or an out-of-range option is refused before anything reaches the hub.
+The page may only read the paths on that allowlist. It may write only three actions: send, answer
+and start. Files go through `axa-file:` as described above.
 
-## Proposed hub API additions (mocked in the demo hub for now)
+## Proposed hub API additions (all mocked in the demo hub)
 
-1. **`GET /api/terms/:id/transcript`**: the whole conversation of a session as typed items, read
-   from its Claude Code transcript (JSONL). Today, `/api/chats/:id/messages` returns text only, at
-   most 50 messages, each clipped to 4000 characters, with no tool calls and no thinking.
-   Proposed shape:
-   `[{ type: "user"|"assistant"|"thinking"|"tool"|"system", text?, tool?, summary?, result?, at }]`,
-   with `?since=<at>` for increments. The app already uses it when present and falls back to
-   messages + events when it gets a 404 (`demo-hub.js --legacy` exercises the fallback).
-2. **Streaming**: a `TranscriptDelta` event on `/events` (session id, item index, appended text), so
-   replies stream word by word instead of being polled each second while a session works.
-3. **A desktop client identity**: accept `x-axa-client: desktop` in `fromUser` (today only `tui`),
-   so the hub's log says which client answered, and the desktop app can be told apart or turned off.
-4. **Per-device tokens / pairing** (see PLAN.md): `POST /api/pair` with a one-time code shown by
-   `axa pair`, which returns a device token the app keeps in the OS keychain; revocable from the hub.
-5. **Desktop notifications handed to the app**: while the desktop app is connected, the daemon
-   should stop showing its own Windows toasts (notify.mjs) so you don't get two of each.
-   For example, `POST /api/clients/desktop {notify: true}` with a heartbeat.
-6. **Focus**: the hub has a focus gate (`POST /api/focus`) so it doesn't announce the session you're
-   looking at. The app knows which conversation is open, so it could report that the same way
-   (it doesn't send it yet).
-7. **Attachments**: an upload endpoint for files and pasted images, stored under the session's folder
-   and referenced in the sent message (the attach button is waiting on this).
+1. **`GET /api/terms/:id/transcript`**: the whole conversation as typed items:
+   `[{type:"user"|"assistant"|"thinking"|"tool"|"system", text?, tool?, summary?, result?, at}]`.
+   Today's messages endpoint has text only, at most 50 messages, clipped to 4000 characters.
+2. **Streaming**: a `TranscriptDelta` event on `/events`, so replies stream instead of being polled.
+3. **A desktop client identity**: accept `x-axa-client: desktop` in `fromUser`; today only `tui` is
+   accepted.
+4. **Pairing**: `POST /api/pair` with a one-time code from `axa pair`. It returns a device token that
+   the app keeps in the OS keychain.
+5. **One set of notifications**: while the app is connected, the daemon mutes its own toasts.
+6. **Focus**: the app reports which conversation is open (`POST /api/focus`).
+7. **Attachments**: an upload endpoint for files and pasted images.
+8. **`GET /api/approvals`**: every waiting request in one call:
+   `[{session, name, since, tool, command, description, cwd?, options:[{n,label}], risk?, action?, why?, recommendation?:{verdict:"approve"|"decline"|"ask", text}}]`.
+   The commander fills `recommendation`. The structured `command`/`description` avoid parsing the
+   screen.
+9. **Answer with a reason**: `POST /api/terms/:id/answer {n, label, reason}`, so declining with
+   instructions is one step. Today the app answers "No" and then sends the reason as a message.
+10. **`GET /api/terms/:id/overview`**: goal, plan steps (from the session's to-do list), files touched,
+    checks run (from hook events: test, lint and build commands with their exit codes), tokens and cost.
+11. **`GET /api/terms/:id/images`** and **`GET /api/terms/:id/artifacts`**: the session's images and
+    the files it produced. The hub decides what counts:
+    - images in `shots/` or `screenshots/`, and images referenced in the transcript;
+    - artifacts written under `dist/`, `reports/` or `out/`, or named by the session.
+12. **`GET /api/terms/:id/file?path=`**: the bytes of one listed file, read-only. Only for paths the two
+    lists above returned, inside the session's folder or worktree, with a size cap.
+13. **`GET /api/terms/:id/previews`**: loopback URLs the session's processes listen on, with a title.
+14. **Usage limits as numbers**: `limits:[{label, used, resets}]` and `model` per session in
+    `GET /api/usage`.
+15. **A watch-only terminal stream**: a `/pty` mode that never resizes the session's terminal, so the
+    Terminal tab can be live instead of polled.
 
-## Kept from v0 (the shell)
+## Kept from v0 and v1 (the shell)
 
-Tray icon with status counts and a badge (needs you / working / failed / down), native notifications
-for needs-you, finished and failed (click opens that conversation), the global shortcut
-(Ctrl+Alt+A), launch at login, single instance, `axa://session/<id>` links, the daemon-down and
-locked pages, and the token handling (read from the WSL home through `\\wsl.localhost`, kept in
-memory, never logged or put in a URL).
+- Tray icon with counts and a badge in the new logo: needs you, working, failed, down.
+- Native notifications for needs you, finished and failed; clicking one opens that conversation.
+- The global shortcut (Ctrl+Alt+A), launch at login, a single instance, and `axa://session/<id>` links.
+- The daemon-down and locked pages.
+- Token handling: read from the WSL home through `\\wsl.localhost`, kept in memory, never logged and
+  never put in a URL.
 
 ## Not done yet
 
-- A live, typeable terminal in the right panel (xterm over the hub's `/pty` WebSocket). It is left out
-  on purpose: attaching resizes the session's terminal. It needs a "watch only" mode in the hub first.
-- Attachments (needs API 7), editing or retrying a message, multiple commander conversations
-  (AXA has one commander; "New chat" opens it).
-- Keyboard navigation of the sidebar, accessibility pass, right-to-left text.
+- **A live, typeable terminal**: it needs the hub's watch-only mode (API 15) first.
+- **Attachments** (API 7), editing or retrying a message, and more than one commander conversation.
+- **Comparing any two screenshots**: today only before/after pairs are compared.
+- **Keyboard navigation of the sidebar**, and a full screen-reader pass. The cards and inbox are
+  keyboard-first already.
+- **Not yet run against the live hub**: everything above was tested on the demo hub.
