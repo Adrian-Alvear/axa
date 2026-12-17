@@ -54,23 +54,32 @@ const log = (/** @type {string} */ msg) => {
 // A quitting AXA writes <userData>/quitting first and lets go of the lock; a launch that finds the lock still
 // held while that note is fresh waits for it (up to 6 s) instead of handing over to an app that is going away.
 const quittingNote = () => path.join(app.getPath("userData"), "quitting");
+// A newer version that finds an older one running asks it to quit (it does, see "second-instance") and takes over.
+const isNewer = (/** @type {unknown} */ a, /** @type {string} */ b) => {
+  const pa = String(a || "").split(".").map(Number), pb = b.split(".").map(Number);
+  for (let k = 0; k < 3; k++) { if ((pa[k] || 0) !== (pb[k] || 0)) return (pa[k] || 0) > (pb[k] || 0); }
+  return false;
+};
 function gotLock() {
-  if (app.requestSingleInstanceLock()) return true;
-  let fresh = false;
-  try { fresh = Date.now() - fs.statSync(quittingNote()).mtimeMs < 10_000; } catch { /* no note */ }
-  if (!fresh) return false;
-  const until = Date.now() + 6000;
-  while (Date.now() < until) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
-    if (app.requestSingleInstanceLock()) return true;
-  }
+  const hello = { version: app.getVersion() };
+  if (app.requestSingleInstanceLock(hello)) return true;
+  const sleep = (/** @type {number} */ ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  const quitting = () => { try { return Date.now() - fs.statSync(quittingNote()).mtimeMs < 10_000; } catch { return false; } };
+  // give the running one a moment to say it's going (an older version, or one already quitting)
+  const decide = Date.now() + 1500;
+  while (Date.now() < decide && !quitting()) sleep(150);
+  if (!quitting()) return false; // it's staying, and showed its window
+  const until = Date.now() + 8000;
+  while (Date.now() < until) { sleep(250); if (app.requestSingleInstanceLock(hello)) return true; }
   return false;
 }
 if (!gotLock()) {
   app.exit(0);
 } else {
   try { fs.rmSync(quittingNote(), { force: true }); } catch { /* fine */ }
-  app.on("second-instance", (_e, argv) => {
+  app.on("second-instance", (_e, argv, _cwd, data) => {
+    const v = data && typeof data === "object" ? /** @type {any} */ (data).version : "";
+    if (isNewer(v, app.getVersion())) { quitAll(`version ${v} started; this is ${app.getVersion()}`); return; }
     const link = linkInArgs(argv);
     log(`second launch handed over${link ? " a link" : ""}`);
     if (link) handleLink(link); else showWindow();
@@ -109,6 +118,7 @@ async function start() {
   nativeTheme.themeSource = config.theme || "system";
   if (!profile && !tourDir) registerProtocol();
   setMenu();
+  watchQuitRequest();
   wireIpc();
   wireFiles();
   // the window first (the page shows a skeleton until the hub answers); the key lookup can take seconds
@@ -468,6 +478,9 @@ async function tour(dir) {
       await openId("t2"); await js(`(() => { const i = document.getElementById("input"); i.value = "When the suite is green, open the pull request and ask Sam to review."; document.getElementById("composer").requestSubmit(); i.value = "Also add the limits to the API docs."; document.getElementById("composer").requestSubmit(); })()`);
       await shot(`19-queued-messages-${theme}`);
       await js(`localStorage.removeItem("axa.queue")`);
+      await openId("t5"); await wait(1500); await js(`document.getElementById("model-btn").click()`); await shot(`20-model-menu-${theme}`, 1200);
+      await js(`document.querySelector('#model-menu [data-model="claude-opus-5-5"]')?.click()`); await shot(`21-model-switching-${theme}`, 400);
+      await wait(9000); await shot(`22-model-switched-${theme}`, 200);
       await page("setPanel(false)");
       // the daemon "goes down" (the demo hub's pause), then comes back
       await pause(9000);
@@ -503,6 +516,17 @@ function stopEverything() {
   try { fs.writeFileSync(quittingNote(), String(process.pid)); } catch { /* fine */ }
   app.releaseSingleInstanceLock();
   for (const w of BrowserWindow.getAllWindows()) w.destroy();
+}
+/**
+ * The installer (and the uninstaller) asks a running AXA to quit before it replaces the files: it writes
+ * <userData>/quit-request, waits, and only then forces the rest. A stale request is cleared on start.
+ */
+function watchQuitRequest() {
+  const dir = app.getPath("userData"), file = path.join(dir, "quit-request");
+  try { fs.rmSync(file, { force: true }); } catch { /* none */ }
+  const check = () => { if (!quitting && fs.existsSync(file)) { try { fs.rmSync(file, { force: true }); } catch { /* fine */ } quitAll("an update is being installed"); } };
+  try { fs.mkdirSync(dir, { recursive: true }); fs.watch(dir, (_e, name) => { if (name === "quit-request") check(); }).unref(); } catch { /* the poll checks too */ }
+  setInterval(check, 1500).unref();
 }
 /** The first close: say where AXA went. */
 function trayHint() {

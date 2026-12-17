@@ -1,7 +1,7 @@
 {
   "name": "axa-desktop",
   "productName": "AXA",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "AXA desktop app: a calm, chat-first window onto AXA, with a tray, notifications and a global shortcut",
   "main": "main.js",
