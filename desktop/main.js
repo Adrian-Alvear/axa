@@ -430,6 +430,14 @@ async function tour(dir) {
   const pause = (/** @type {number} */ ms) => fetch(`${hub}/__demo/pause`, { method: "POST", headers: { cookie: `axa_token=${token}`, "content-type": "application/json" }, body: JSON.stringify({ ms }) }).catch(() => {});
   try {
     win?.setSize(1440, 900);
+    // --perf: long tasks (> 50 ms) while the panel toggles and sessions switch, to <dir>/perf.json
+    if (flag("perf")) {
+      await until(() => pageReady && state === "online", 30000); await wait(1500);
+      const r = await js(`window.axaTour.perfTrace(["t2", "t3", "commander", "t5", "t2", "t7"])`);
+      fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "perf.json"), JSON.stringify(r, null, 2));
+      log(`tour: perf ${r ? `${r.long.length} long task(s) in ${r.steps} steps` : "failed"}`);
+      if (flag("perf") === "only") return;
+    }
     for (const theme of /** @type {const} */ (["light", "dark"])) {
       nativeTheme.themeSource = theme;
       if (!(await until(() => pageReady && state === "online", 30000))) { log("tour: the hub never came up"); await shot(`0-not-online-${theme}`); continue; }
@@ -456,6 +464,10 @@ async function tour(dir) {
       await page(`tab("previews")`); await shot(`16-panel-previews-${theme}`, 2600);
       await page("width(560)");
       await openId("t4"); await page(`tab("screenshots")`); await shot(`17-panel-empty-state-${theme}`);
+      await page("setPanel(false)");
+      await openId("t2"); await js(`(() => { const i = document.getElementById("input"); i.value = "When the suite is green, open the pull request and ask Sam to review."; document.getElementById("composer").requestSubmit(); i.value = "Also add the limits to the API docs."; document.getElementById("composer").requestSubmit(); })()`);
+      await shot(`19-queued-messages-${theme}`);
+      await js(`localStorage.removeItem("axa.queue")`);
       await page("setPanel(false)");
       // the daemon "goes down" (the demo hub's pause), then comes back
       await pause(9000);

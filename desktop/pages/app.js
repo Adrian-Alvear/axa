@@ -21,7 +21,10 @@
     view: "chat", // "chat" | "inbox"
     approvals: new Map(), answering: new Set(), errors: new Map(), declining: null, recent: [], focus: null,
     panel: { open: false, width: 540, tab: "overview" }, diffMode: "unified", collapsed: new Set(), artifact: null, preview: null, counts: {},
+    loaded: false, // the hub's first answer has come in (until then: a skeleton)
+    queue: new Map(), flushing: new Set(), lastSent: new Map(), usage: null,
   };
+  try { for (const [id, list] of JSON.parse(localStorage.getItem("axa.queue") || "[]")) if (Array.isArray(list) && list.length) st.queue.set(String(id), list.map(String)); } catch { /* none */ }
   try { Object.assign(st.panel, JSON.parse(localStorage.getItem("axa.panel") || "{}")); st.diffMode = localStorage.getItem("axa.diff") || "unified"; } catch { /* first run */ }
   if (!TABS.includes(st.panel.tab)) st.panel.tab = "overview";
 
@@ -33,6 +36,19 @@
   const tilde = (/** @type {string} */ p) => String(p || "").replace(/^\/home\/[^/]+/, "~");
   const bytes = (/** @type {number} */ n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} kB` : `${n || 0} B`);
   const ago = (/** @type {number} */ t) => { const r = V.relTime(t); return !r ? "" : r === "now" ? "just now" : /^\d+[mhd]$/.test(r) ? `${r} ago` : r; };
+  // motion (the durations match tokens.css; none when the system asks for reduced motion)
+  const EASE = "cubic-bezier(.2, .8, .2, 1)";
+  const motionOK = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** @param {Element | null | undefined} el @param {Keyframe[]} frames @param {number} [ms] */
+  const anim = (el, frames, ms = 240) => { if (el && motionOK()) /** @type {HTMLElement} */ (el).animate(frames, { duration: ms, easing: EASE }); };
+  /** Run fn once el's transform transition ends (or soon after, whatever happens). @param {HTMLElement} el @param {() => void} fn */
+  function afterSlide(el, fn) {
+    let done = false;
+    const go = () => { if (done) return; done = true; el.removeEventListener("transitionend", end); fn(); };
+    const end = (/** @type {TransitionEvent} */ e) => { if (e.target === el && e.propertyName === "transform") go(); };
+    el.addEventListener("transitionend", end);
+    setTimeout(go, motionOK() ? 420 : 0);
+  }
   const waited = (/** @type {number} */ t) => { const r = V.relTime(t); return !r || r === "now" ? "just now" : /^\d+[mhd]$/.test(r) ? `for ${r}` : `since ${r}`; };
 
   // ---------- icons ----------
@@ -79,18 +95,43 @@
       return `<li><button data-project="${esc(p.name)}" class="${st.project === p.name ? "on" : ""}">${I.folder}<span class="name">${esc(p.name)}</span><span class="count">${n || ""}</span></button></li>`;
     }).join("") : `<li class="empty">${st.q ? "No projects match" : "No projects yet"}</li>`;
   }
+  let recentsOrder = "";
+  const lastStatus = new Map();
   function renderRecents() {
+    const ul = $("recents");
+    if (!st.loaded) { ul.innerHTML = [75, 60, 90, 40, 60].map((w) => `<li class="sk-row"><span class="sk w${w}"></span><span class="sk thin w40"></span></li>`).join(""); return; }
     const list = V.recents(st.sessions, { q: st.q, project: st.project, projects: st.projects });
     $("filter").hidden = !st.project;
     $("filter-name").textContent = st.project || "";
-    $("recents").innerHTML = list.length ? list.map((/** @type {any} */ s) => {
+    const order = list.map((/** @type {any} */ s) => s.id).join(",");
+    // where each row was, when the order changes (rows then glide to their new place)
+    const before = recentsOrder && order !== recentsOrder && motionOK() ? new Map([...ul.querySelectorAll("button[data-id]")].map((b) => [/** @type {HTMLElement} */ (b).dataset.id, b.getBoundingClientRect().top])) : null;
+    const had = new Set(recentsOrder.split(","));
+    ul.innerHTML = list.length ? list.map((/** @type {any} */ s) => {
       const i = V.statusInfo(s), p = V.projectOf(s, st.projects);
       const name = p && s.name.startsWith(p + ": ") ? s.name.slice(p.length + 2) : s.name;
       return `<li><button data-id="${esc(s.id)}" class="${s.id === st.current && st.view === "chat" ? "on" : ""}" title="${esc(s.name)} · ${esc(i.label)}"><span class="dot ${i.key}"></span><span class="name">${esc(name)}</span><span class="when">${esc(V.relTime(s.last_event_at || s.created))}</span><span class="sub">${esc([p, i.label].filter(Boolean).join(" · "))}</span></button></li>`;
     }).join("") : `<li class="empty">${st.q || st.project ? "Nothing matches" : "No sessions yet"}</li>`;
+    if (before) {
+      for (const b of ul.querySelectorAll("button[data-id]")) {
+        const id = /** @type {HTMLElement} */ (b).dataset.id || "", y = before.get(id);
+        if (y === undefined) { if (!had.has(id)) anim(b, [{ opacity: 0, transform: "translateY(-4px)" }, { opacity: 1, transform: "none" }]); continue; }
+        const dy = y - b.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1) anim(b, [{ transform: `translateY(${dy}px)` }, { transform: "none" }]);
+      }
+    }
+    recentsOrder = order;
+    for (const s of list) {
+      const k = V.statusInfo(s).key, was = lastStatus.get(s.id);
+      if (was && was !== k) anim(ul.querySelector(`button[data-id="${CSS.escape(s.id)}"] .dot`), [{ transform: "scale(1.9)" }, { transform: "none" }], 320);
+      lastStatus.set(s.id, k);
+    }
   }
+  let pillN = 0;
   function renderPill() {
     const n = waiting().length;
+    if (n > pillN && pillN >= 0 && st.loaded) { const p = $("needs-pill"); p.classList.remove("bump"); void p.offsetWidth; p.classList.add("bump"); }
+    pillN = n;
     $("needs-pill").hidden = !n;
     $("needs-count").textContent = String(n);
     $("needs-pill").classList.toggle("on", st.view === "inbox");
@@ -166,14 +207,63 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   }
   const doneHtml = (/** @type {any} */ x) => `<article class="ask done ${x.act === "decline" ? "review" : "safe"}"><h3 class="ask-title">${x.act === "decline" ? I.x : I.check}<span>${esc(x.act === "decline" ? "Declined" : x.act === "always" ? "Approved, and allowed from now on" : "Approved")} · ${esc(x.name)}</span></h3></article>`;
 
-  function inboxHtml() {
+  /** @typedef {{ key: string, html: string }} Part */
+  const partHtml = new WeakMap();
+  /** @returns {Part[]} */
+  function inboxParts() {
     const list = waiting();
     if (!list.some((/** @type {any} */ s) => s.id === st.focus)) st.focus = list[0] ? list[0].id : null;
     const recent = st.recent.filter((/** @type {any} */ x) => Date.now() - x.at < 120_000).slice(0, 4);
-    const head = `<div class="inbox-head"><h1>Needs you</h1><p>${list.length ? `${list.length} request${list.length > 1 ? "s" : ""} across your sessions, oldest first` : ""}</p></div>`;
-    if (!list.length) return head + emptyState(I.inbox, "Nothing needs you", "When a session wants approval for something, it waits here and AXA tells you. Answer them one after another.") + recent.map(doneHtml).join("");
-    return head + `<div class="inbox-keys"><span><kbd>A</kbd>approve</span><span><kbd>W</kbd>always allow</span><span><kbd>D</kbd>decline</span><span><kbd>J</kbd><kbd>K</kbd>next / previous</span></div>`
-      + list.map((/** @type {any} */ s) => askHtml(s, { inbox: true, focus: s.id === st.focus })).join("") + recent.map(doneHtml).join("");
+    /** @type {Part[]} */
+    const parts = [{ key: "head", html: `<div class="inbox-head"><h1>Needs you</h1><p>${list.length ? `${list.length} request${list.length > 1 ? "s" : ""} across your sessions, oldest first` : ""}</p></div>` }];
+    if (!list.length) parts.push({ key: "empty", html: emptyState(I.inbox, "Nothing needs you", "When a session wants approval for something, it waits here and AXA tells you. Answer them one after another.") });
+    else {
+      parts.push({ key: "keys", html: `<div class="inbox-keys"><span><kbd>A</kbd>approve</span><span><kbd>W</kbd>always allow</span><span><kbd>D</kbd>decline</span><span><kbd>J</kbd><kbd>K</kbd>next / previous</span></div>` });
+      for (const s of list) parts.push({ key: `ask:${s.id}`, html: askHtml(s, { inbox: true, focus: s.id === st.focus }) });
+    }
+    for (const x of recent) parts.push({ key: `done:${x.id}:${x.at}`, html: doneHtml(x) });
+    return parts;
+  }
+  const skeletonHtml = () => `<div class="sk-msg"><span class="sk w60"></span><span class="sk w90"></span><span class="sk w75"></span></div><div class="sk-msg"><span class="sk w40"></span><span class="sk w90"></span></div>`;
+
+  /**
+   * Bring #conv in line with parts, by key: unchanged parts stay as they are (no flicker, open rows stay open),
+   * changed ones are swapped in place, new ones fade and rise in, and a request that went away folds out.
+   * @param {HTMLElement} root @param {Part[]} parts @param {boolean} animate
+   */
+  function patchParts(root, parts, animate) {
+    if (!animate) root.replaceChildren();
+    /** @type {Map<string, HTMLElement>} */
+    const old = new Map();
+    for (const n of /** @type {HTMLElement[]} */ ([...root.children])) if (n.dataset.key) old.set(n.dataset.key, n);
+    /** @type {Element | null} */ let prev = null;
+    for (const p of parts) {
+      let n = old.get(p.key);
+      if (n && partHtml.get(n) === p.html) old.delete(p.key);
+      else {
+        const nn = document.createElement("div");
+        nn.className = "part"; nn.dataset.key = p.key; nn.innerHTML = p.html; partHtml.set(nn, p.html);
+        if (n) {
+          // the same part, changed: keep which of its rows were open
+          const was = [...n.querySelectorAll("details")].map((d) => /** @type {HTMLDetailsElement} */ (d).open);
+          nn.querySelectorAll("details").forEach((d, k) => { if (k < was.length) /** @type {HTMLDetailsElement} */ (d).open = was[k]; });
+          n.replaceWith(nn); old.delete(p.key);
+        } else if (animate && motionOK()) nn.classList.add("enter");
+        n = nn;
+      }
+      /** @type {Element | null} */ const want = prev ? prev.nextElementSibling : root.firstElementChild;
+      if (want !== n) root.insertBefore(n, want);
+      prev = n;
+    }
+    for (const [, n] of old) leave(n);
+  }
+  /** @param {HTMLElement} n */
+  function leave(n) {
+    n.dataset.key = ""; n.classList.add("leaving");
+    if (!motionOK() || !n.querySelector(".ask")) { n.remove(); return; }
+    const h = n.offsetHeight;
+    n.style.overflow = "hidden";
+    n.animate([{ opacity: 1, height: `${h}px`, transform: "none" }, { opacity: 0, height: "0px", transform: "scale(.985)" }], { duration: 240, easing: EASE }).finished.then(() => n.remove(), () => n.remove());
   }
 
   function helloHtml() {
@@ -192,28 +282,30 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     st.itemsKey = key;
     const reason = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("decline-reason"));
     const kept = reason ? reason.value : "";
-    const sc = $("scroll"), atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80, target = st.view + (st.current || ""), switched = renderedFor !== target;
+    const sc = $("scroll"), atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80, target = st.view + (st.current || "") + (st.loaded ? "" : ":sk"), switched = renderedFor !== target;
     renderedFor = target;
-    let html;
-    if (st.view === "inbox") html = inboxHtml();
+    /** @type {Part[]} */
+    const parts = [];
+    if (!st.loaded) parts.push({ key: "sk", html: skeletonHtml() });
+    else if (st.view === "inbox") parts.push(...inboxParts());
     else {
       const working = !!s && V.statusInfo(s).key === "working";
       const last = st.items[st.items.length - 1];
-      html = !st.items.length && isCommander() ? helloHtml() : st.items.map((/** @type {any} */ it, /** @type {number} */ k) => itemHtml(it, working && k === st.items.length - 1 && it.kind === "assistant")).join("");
-      if (working && !(last && last.kind === "assistant")) html += `<div class="live"><span class="spark"></span>${esc(s.doing || "Working")}…</div>`;
-      if (s && V.statusInfo(s).key === "needs" && !st.answering.has(s.id)) html += askHtml(s, { focus: true });
-      else if (s && st.answering.has(s.id)) html += `<div class="live"><span class="spark"></span>Sending your answer…</div>`;
+      if (!st.items.length && isCommander()) parts.push({ key: "hello", html: helloHtml() });
+      else st.items.forEach((/** @type {any} */ it, /** @type {number} */ k) => parts.push({ key: `i${k}`, html: itemHtml(it, working && k === st.items.length - 1 && it.kind === "assistant") }));
+      if (working && !(last && last.kind === "assistant")) parts.push({ key: "live", html: `<div class="live"><span class="spark"></span>${esc(s.doing || "Working")}…</div>` });
+      if (s && V.statusInfo(s).key === "needs" && !st.answering.has(s.id)) parts.push({ key: `ask:${s.id}`, html: askHtml(s, { focus: true }) });
+      else if (s && st.answering.has(s.id)) parts.push({ key: "answering", html: `<div class="live"><span class="spark"></span>Sending your answer…</div>` });
     }
     const conv = $("conv");
-    const open = new Set([...conv.querySelectorAll("details[open]")].map((d) => [...conv.querySelectorAll("details")].indexOf(/** @type {HTMLDetailsElement} */ (d))));
-    const closed = new Set([...conv.querySelectorAll("details.ask-cmd:not([open])")].map((d) => /** @type {HTMLElement} */ (d.closest("[data-ask]"))?.dataset.ask));
-    conv.innerHTML = html;
-        if (!switched) [...conv.querySelectorAll("details")].forEach((d, k) => { if (open.has(k)) /** @type {HTMLDetailsElement} */ (d).open = true; });
-    conv.querySelectorAll("details.ask-cmd").forEach((d) => { if (closed.has(/** @type {HTMLElement} */ (d.closest("[data-ask]"))?.dataset.ask)) /** @type {HTMLDetailsElement} */ (d).open = false; });
+    patchParts(conv, parts, !switched);
+    if (switched) { conv.classList.remove("dim"); anim(conv, [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], 180); }
     const r2 = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("decline-reason"));
-    if (r2) { r2.value = kept; if (!reason) r2.focus(); }
-    if (st.view === "inbox") { if (switched) sc.scrollTop = 0; const f = conv.querySelector(".ask.focus"); if (f && !switched) f.scrollIntoView({ block: "nearest" }); }
-    else if (switched || atBottom) { sc.style.scrollBehavior = "auto"; sc.scrollTop = sc.scrollHeight; sc.style.scrollBehavior = ""; }
+    if (r2 && r2 !== reason) { r2.value = kept; if (!reason) r2.focus(); }
+    if (st.view === "inbox") { if (switched) sc.scrollTop = 0; const f = conv.querySelector(".ask.focus"); if (f && !switched) f.scrollIntoView({ block: "nearest", behavior: motionOK() ? "smooth" : "auto" }); }
+    // follow new text only when you were already at the bottom (scrolled up to read, it stays put)
+    else if (switched) { sc.style.scrollBehavior = "auto"; sc.scrollTop = sc.scrollHeight; sc.style.scrollBehavior = ""; }
+    else if (atBottom && sc.scrollHeight - sc.scrollTop - sc.clientHeight > 2) sc.scrollTo({ top: sc.scrollHeight, behavior: motionOK() ? "smooth" : "auto" });
     renderComposer();
   }
 
@@ -253,15 +345,15 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     st.view = "chat"; st.current = id;
     st.items = []; st.itemsKey = ""; st.declining = null; st.artifact = null; st.preview = null;
     $("compose-wrap").hidden = false;
-    $("conv").innerHTML = `<div class="loading">Loading…</div>`;
-    renderSide(); renderTop(); loadItems(); renderPanel(true);
+    $("conv").classList.add("dim");
+    renderSide(); renderTop(); renderQueue(); renderStatus(); loadItems(); renderPanel(true);
     if (id) axa.focus(id);
     $("input").focus();
   }
   function openCommander() {
     const c = V.commander(st.sessions);
     if (c) return open(c.id);
-    st.view = "chat"; st.current = null; st.items = []; st.itemsKey = ""; $("compose-wrap").hidden = false; renderSide(); renderTop(); renderConv(true); renderPanel(true);
+    st.view = "chat"; st.current = null; st.items = []; st.itemsKey = ""; $("compose-wrap").hidden = false; renderSide(); renderTop(); renderConv(true); renderQueue(); renderStatus(); renderPanel(true);
   }
   function openInbox() {
     st.view = "inbox"; st.declining = null; st.itemsKey = "";
@@ -277,8 +369,8 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     let note = "", disabled = !st.online;
     if (!st.online) note = "AXA isn't reachable";
     else if (s && s.alive === false) { note = "This session has ended"; disabled = true; }
-    else if (s && V.statusInfo(s).key === "needs") { note = "Answer the request above first"; disabled = true; }
-    else if (s && s.status === "working") note = s.mode === "axa" ? "AXA is working; your message goes in as soon as you send it" : "Working; your message is sent to it as it goes";
+    else if (s && V.statusInfo(s).key === "needs") note = "Waiting for your answer; a message now is queued until it's free";
+    else if (s && s.status === "working") note = `${s.mode === "axa" ? "AXA is" : "It's"} working; a message now is queued and sent when it finishes`;
     input.disabled = disabled;
     input.placeholder = !s || s.mode === "axa" ? "Message AXA…" : `Message ${s.name}…`;
     $("compose-note").textContent = note;
@@ -286,9 +378,45 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   }
   function autosize() { const i = $("input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, innerHeight * 0.4) + "px"; }
 
+  // ---------- queued messages: sent one at a time, once the session finishes what it's doing ----------
+  const busy = (/** @type {any} */ s) => !!s && s.alive !== false && ["working", "needs"].includes(V.statusInfo(s).key);
+  function saveQueue() { try { localStorage.setItem("axa.queue", JSON.stringify([...st.queue.entries()])); } catch { /* ignore */ } }
+  /** @param {string} id @param {string} text */
+  function enqueue(id, text) { st.queue.set(id, [...(st.queue.get(id) || []), text]); saveQueue(); renderQueue(); renderStatus(); }
+  function renderQueue() {
+    const id = st.view === "chat" ? (st.current || (V.commander(st.sessions) || {}).id) : null;
+    /** @type {string[]} */ const list = (id && st.queue.get(id)) || [];
+    const s = id ? find(id) : null;
+    $("queue").innerHTML = list.length ? `<div class="q-head">${busy(s) ? `<span class="spark"></span>` : ""}<span>${list.length} queued · ${s && s.alive === false ? "the session has ended; these won't be sent" : busy(s) ? "sent one by one when it finishes" : "sending…"}</span></div>`
+      + list.map((t, k) => `<div class="q-item"><span class="n">${k + 1}</span><span class="t" title="${esc(t)}">${esc(t)}</span><button data-q="edit" data-k="${k}" title="Move back to the message box">Edit</button><button data-q="now" data-k="${k}" title="Send it now, while it works">Send now</button><button data-q="drop" data-k="${k}" aria-label="Remove">${I.x}</button></div>`).join("") : "";
+  }
+  async function flushQueues() {
+    for (const [id, list] of st.queue) {
+      const s = find(id);
+      if (!list.length || !s || s.alive === false || busy(s) || st.flushing.has(id)) continue;
+      // the hub's status lags a little behind a send: give it a moment before the next one
+      if (Date.now() - (st.lastSent.get(id) || 0) < 4000) continue;
+      st.flushing.add(id);
+      const text = list[0];
+      const r = await axa.send(id, text);
+      st.flushing.delete(id);
+      st.lastSent.set(id, Date.now());
+      if (r.ok) {
+        const rest = (st.queue.get(id) || []).slice(1);
+        if (rest.length) st.queue.set(id, rest); else st.queue.delete(id);
+        saveQueue();
+        s.status = "working";
+        if (id === st.current) { st.items = [...st.items, { kind: "user", text }]; renderConv(true); setTimeout(loadItems, 400); }
+      }
+      renderQueue(); renderStatus();
+    }
+  }
+
   async function send() {
     const input = /** @type {HTMLTextAreaElement} */ ($("input")), text = input.value.trim();
     if (!text || st.sending) return;
+    const cur = st.current && !isCommander() ? session() : V.commander(st.sessions);
+    if (cur && busy(cur)) { enqueue(cur.id, text); input.value = ""; autosize(); renderComposer(); return; }
     st.sending = true; renderComposer();
     let id = st.current;
     if (!id || isCommander()) {
@@ -350,10 +478,32 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   function savePanel() { try { localStorage.setItem("axa.panel", JSON.stringify(st.panel)); } catch { /* ignore */ } }
   function setPanel(/** @type {boolean} */ on) {
     st.panel.open = on; savePanel();
-    $("panel").hidden = !on;
+    const p = $("panel");
+    p.inert = !on;
+    // it slides over the conversation; the conversation makes room once, while the panel covers that strip
+    if (on) { p.classList.add("open"); afterSlide(p, () => { if (st.panel.open) { document.body.classList.add("panel-col"); p.classList.add("docked"); } }); }
+    else { document.body.classList.remove("panel-col"); p.classList.remove("docked", "open"); }
     $("panel-btn").setAttribute("aria-pressed", String(on));
     $("panel-btn").title = on ? "Hide the side panel (Ctrl+.)" : "Show the side panel (Ctrl+.)";
-    if (on) renderPanel(true);
+    if (on) { renderPanel(true); requestAnimationFrame(moveTabInd); }
+  }
+  /** The tabs' sliding underline. */
+  function moveTabInd() {
+    const tabs = $("tabs"), on = /** @type {HTMLElement | null} */ (tabs.querySelector("button.on"));
+    let ind = /** @type {HTMLElement | null} */ (tabs.querySelector(".ind"));
+    if (!ind) { ind = document.createElement("span"); ind.className = "ind"; tabs.append(ind); }
+    if (!on) { ind.style.width = "0"; return; }
+    ind.style.width = `${on.offsetWidth - 12}px`;
+    ind.style.transform = `translateX(${on.offsetLeft + 6}px)`;
+  }
+  /** The theme switch's sliding thumb. */
+  function moveSegInd() {
+    const seg = $("theme"), on = /** @type {HTMLElement | null} */ (seg.querySelector("button.on"));
+    let ind = /** @type {HTMLElement | null} */ (seg.querySelector(".ind"));
+    if (!ind) { ind = document.createElement("span"); ind.className = "ind"; seg.prepend(ind); }
+    if (!on || !on.offsetWidth) return;
+    ind.style.width = `${on.offsetWidth}px`;
+    ind.style.transform = `translateX(${on.offsetLeft - 2}px)`;
   }
   function applyWidth() {
     const max = Math.max(360, innerWidth - (document.body.classList.contains("side-hidden") ? 0 : 268) - 420);
@@ -367,6 +517,7 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     if (!st.panel.open) return;
     const s = panelSession(), tab = st.panel.tab, body = $("panel-body");
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", /** @type {HTMLElement} */ (b).dataset.tab === tab));
+    moveTabInd();
     const key = `${s ? s.id : ""}:${tab}`;
     if (force || key !== panelFor) { panelFor = key; if (force) loadCounts(s); }
     const seq = ++panelSeq;
@@ -627,12 +778,37 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
   $("input").addEventListener("input", () => { autosize(); renderComposer(); });
   $("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
-  const setSide = (/** @type {boolean} */ hidden) => { document.body.classList.toggle("side-hidden", hidden); $("expand").hidden = !hidden; applyWidth(); };
+  const setSide = (/** @type {boolean} */ hidden) => {
+    const b = document.body;
+    $("expand").hidden = !hidden;
+    // like the panel: the conversation takes the room once, while the sidebar covers it
+    if (hidden) { b.classList.add("side-col-off", "side-hidden"); }
+    else { b.classList.remove("side-hidden"); afterSlide($("side"), () => { if (!b.classList.contains("side-hidden")) b.classList.remove("side-col-off"); }); }
+    applyWidth();
+  };
   $("collapse").onclick = () => setSide(true);
   $("expand").onclick = () => setSide(false);
   $("panel-btn").onclick = () => setPanel(!st.panel.open);
   $("panel-close").onclick = () => setPanel(false);
-  $("me").onclick = () => { $("settings").hidden = !$("settings").hidden; };
+  $("me").onclick = () => { $("settings").hidden = !$("settings").hidden; if (!$("settings").hidden) requestAnimationFrame(moveSegInd); };
+  $("set-tray").onchange = (e) => saveSettings({ keepInTray: /** @type {HTMLInputElement} */ (e.target).checked });
+  $("quit").onclick = () => axa.quit();
+  $("queue").addEventListener("click", async (e) => {
+    const b = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-q]"));
+    const id = st.current || (V.commander(st.sessions) || {}).id;
+    if (!b || !id) return;
+    const list = [...(st.queue.get(id) || [])], k = Number(b.dataset.k), text = list[k];
+    if (text === undefined) return;
+    list.splice(k, 1);
+    if (list.length) st.queue.set(id, list); else st.queue.delete(id);
+    saveQueue(); renderQueue(); renderStatus();
+    if (b.dataset.q === "edit") { const i = /** @type {HTMLTextAreaElement} */ ($("input")); i.value = text; autosize(); i.focus(); renderComposer(); }
+    if (b.dataset.q === "now") { const r = await axa.send(id, text); if (!r.ok) enqueue(id, text); else { st.items = [...st.items, { kind: "user", text }]; renderConv(true); setTimeout(loadItems, 400); } }
+  });
+  $("sb-limit").onclick = $("sb-week").onclick = $("sb-cost").onclick = () => { st.panel.tab = "usage"; setPanel(true); };
+  $("sb-context").onclick = () => { st.panel.tab = "overview"; setPanel(true); };
+  $("sb-agents").onclick = () => (waiting().length ? openInbox() : openCommander());
+  $("sb-queue").onclick = () => { const id = [...st.queue.keys()][0]; if (id) open(id); };
   document.querySelectorAll("#theme button").forEach((b) => b.addEventListener("click", () => saveSettings({ theme: /** @type {HTMLElement} */ (b).dataset.v })));
   $("set-notify").onchange = (e) => saveSettings({ notify: /** @type {HTMLInputElement} */ (e.target).checked });
   $("set-sound").onchange = (e) => { const on = /** @type {HTMLInputElement} */ (e.target).checked; saveSettings({ sound: on }); if (on) chime(); };
@@ -691,15 +867,64 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     /** @type {HTMLInputElement} */ ($("set-notify")).checked = s.notify !== false;
     /** @type {HTMLInputElement} */ ($("set-sound")).checked = !!s.sound;
     /** @type {HTMLInputElement} */ ($("set-login")).checked = !!s.login;
+    /** @type {HTMLInputElement} */ ($("set-tray")).checked = s.keepInTray !== false;
+    if (!$("settings").hidden) moveSegInd();
     $("set-shortcut").textContent = String(s.shortcut || "Ctrl+Alt+A").replace("CommandOrControl", "Ctrl");
     $("set-hub").textContent = String(s.hub || "").replace(/^https?:\/\//, "");
   }
   async function saveSettings(/** @type {any} */ patch) { st.settings = await axa.setSettings(patch); renderSettings(); }
 
+  // ---------- the status bar ----------
+  /** @param {string} id @param {number | null} frac @param {string} text @param {string} [tip] */
+  function meter(id, frac, text, tip) {
+    const el = $(id);
+    el.hidden = frac === null || !isFinite(Number(frac));
+    if (el.hidden) return;
+    const pct = Math.round(Math.min(1, Math.max(0, Number(frac))) * 100);
+    const m = /** @type {HTMLElement} */ (el.querySelector(".mini")), i = /** @type {HTMLElement} */ (el.querySelector(".mini i"));
+    m.classList.toggle("warn", pct >= 75 && pct < 90); m.classList.toggle("full", pct >= 90);
+    i.style.width = `${pct}%`;
+    /** @type {HTMLElement} */ (el.querySelector("b")).textContent = text || `${pct}%`;
+    if (tip) el.title = tip;
+  }
+  const MODEL = (/** @type {string} */ m) => (m ? m.replace(/^claude-/, "").replace(/^./, (c) => c.toUpperCase()) : "");
+  function renderStatus() {
+    const s = st.view === "inbox" ? find(st.focus) : session() || V.commander(st.sessions);
+    const u = st.usage, us = u && Array.isArray(u.sessions) && s ? u.sessions.find((/** @type {any} */ x) => x.id === s.id || x.name === s.name) : null;
+    const model = (s && s.model) || (us && us.model) || "";
+    $("sb-model").textContent = MODEL(model);
+    $("sb-model").hidden = !model;
+    const ctx = s && s.context && s.context.max ? s.context.used / s.context.max : null;
+    meter("sb-context", ctx, ctx === null ? "" : `${Math.round(ctx * 100)}%`, s && s.context ? `${Math.round(s.context.used / 1000)}k of ${Math.round(s.context.max / 1000)}k tokens of context used` : "");
+    const lim = u && Array.isArray(u.limits) ? u.limits : [];
+    meter("sb-limit", lim[0] ? lim[0].used : null, "", lim[0] ? `${lim[0].label}: ${Math.round(lim[0].used * 100)}% used, resets ${lim[0].resets}` : "");
+    meter("sb-week", lim[1] ? lim[1].used : null, "", lim[1] ? `${lim[1].label}: ${Math.round(lim[1].used * 100)}% used, resets ${lim[1].resets}` : "");
+    if (!lim.length && u && u.limits_text) { $("sb-limit").hidden = false; /** @type {HTMLElement} */ ($("sb-limit").querySelector("b")).textContent = String(u.limits_text).replace(/^.*?:\s*/, ""); }
+    const cost = u && typeof u.total_cost === "number" ? u.total_cost : null;
+    $("sb-cost").hidden = cost === null;
+    $("sb-cost").innerHTML = cost === null ? "" : `<span class="lbl">Spent</span>$${cost.toFixed(2)}`;
+    const live = st.sessions.filter((/** @type {any} */ x) => x.alive !== false && x.mode !== "axa");
+    const working = live.filter((/** @type {any} */ x) => V.statusInfo(x).key === "working").length, needs = waiting().length;
+    $("sb-agents").innerHTML = !st.loaded ? "" : `<span class="dot working"></span>${working} working${needs ? ` · <span class="dot needs"></span>${needs} need${needs > 1 ? "" : "s"} you` : ""}<span class="lbl"> · ${live.length} session${live.length === 1 ? "" : "s"}</span>`;
+    const q = [...st.queue.values()].reduce((n, l) => n + l.length, 0);
+    $("sb-queue").hidden = !q;
+    $("sb-queue").textContent = q ? `${q} queued` : "";
+  }
+  let usageAt = 0;
+  async function loadUsage() {
+    if (Date.now() - usageAt < 15_000) return;
+    usageAt = Date.now();
+    const r = await axa.get("/api/usage");
+    if (r.ok && r.data) { st.usage = r.data; renderStatus(); }
+  }
+
   // ---------- from the main process ----------
   axa.onSessions((/** @type {any[]} */ list) => {
     st.sessions = list;
-    renderSide(); renderTop();
+    const first = !st.loaded;
+    st.loaded = true;
+    if (first && st.view === "chat" && !st.current) { openCommander(); }
+    renderSide(); renderTop(); renderStatus(); renderQueue(); flushQueues(); loadUsage();
     if (st.current && !session()) st.current = null;
     const s = session();
     loadApprovals();
@@ -729,14 +954,31 @@ ${actions}${decline}${err ? `<div class="err">${esc(err)}</div>` : ""}</article>
     renderSettings();
     applyWidth();
     setPanel(!!st.panel.open);
+    if (st.panel.open) { document.body.classList.add("panel-col"); $("panel").classList.add("docked"); }
     const [t, p] = await Promise.all([axa.get("/api/terms"), axa.get("/api/projects")]);
     if (p.ok && Array.isArray(p.data)) st.projects = p.data.map((/** @type {any} */ x) => ({ name: x.name, path: x.path }));
-    if (t.ok && Array.isArray(t.data)) { st.sessions = t.data; st.online = true; }
-    renderSide();
+    if (t.ok && Array.isArray(t.data)) { st.sessions = t.data; st.online = true; st.loaded = true; loadUsage(); }
+    renderSide(); renderStatus();
     if (!st.current) openCommander();
+    // from now on, things move
+    requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove("no-anim")));
         setInterval(async () => { const r = await axa.get("/api/projects"); if (r.ok && Array.isArray(r.data)) { st.projects = r.data.map((/** @type {any} */ x) => ({ name: x.name, path: x.path })); renderProjects(); } }, 60_000);
   })();
 
   // test hooks for the screenshot tour (no effect otherwise)
-  W.axaTour = { openInbox, setPanel, tab: (/** @type {string} */ t) => { st.panel.tab = t; renderPanel(true); }, artifact: (/** @type {string | null} */ p) => { st.artifact = p; renderPanel(); }, diffMode: (/** @type {string} */ m) => { st.diffMode = m; renderPanel(); }, compare: () => { const p = pairsOf(gallery)[0]; if (p) { lb = { items: [], k: 0, compare: p }; showLightbox(); } }, closeLightbox: () => { lb = null; showLightbox(); }, decline: (/** @type {string} */ id) => act(id, "decline"), width: (/** @type {number} */ w) => { st.panel.width = w; applyWidth(); } };
+  /** Long tasks (> 50 ms) while the panel toggles and sessions switch. @param {string[]} ids */
+  async function perfTrace(ids) {
+    /** @type {{ name: string, ms: number }[]} */
+    const long = [];
+    let phase = "";
+    const obs = new PerformanceObserver((l) => { for (const e of l.getEntries()) long.push({ name: phase, ms: Math.round(e.duration) }); });
+    obs.observe({ type: "longtask", buffered: false });
+    const wait = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
+    for (let k = 0; k < 6; k++) { phase = `panel ${k % 2 ? "close" : "open"}`; setPanel(!st.panel.open); await wait(450); }
+    for (const id of ids) { phase = `switch to ${id}`; open(id); await wait(900); }
+    phase = "sidebar"; setSide(true); await wait(450); setSide(false); await wait(450);
+    obs.disconnect();
+    return { long, steps: 6 + ids.length + 2 };
+  }
+  W.axaTour = { perfTrace, openInbox, setPanel, tab: (/** @type {string} */ t) => { st.panel.tab = t; renderPanel(true); }, artifact: (/** @type {string | null} */ p) => { st.artifact = p; renderPanel(); }, diffMode: (/** @type {string} */ m) => { st.diffMode = m; renderPanel(); }, compare: () => { const p = pairsOf(gallery)[0]; if (p) { lb = { items: [], k: 0, compare: p }; showLightbox(); } }, closeLightbox: () => { lb = null; showLightbox(); }, decline: (/** @type {string} */ id) => act(id, "decline"), width: (/** @type {number} */ w) => { st.panel.width = w; applyWidth(); } };
 })();

@@ -415,7 +415,8 @@ function createDemoHub({ port = 0, token = crypto.randomBytes(24).toString("hex"
       return;
     }
     if (route === "GET /api/health") return json(200, { ok: true, demo: true });
-    if (route === "GET /api/terms") return json(200, sessions);
+    // proposed per-session fields: the model and how much of its context is used (the status bar shows them)
+    if (route === "GET /api/terms") return json(200, legacy ? sessions : sessions.map((x, k) => ({ ...x, model: x.model || (x.mode === "axa" ? "opus" : k % 3 ? "sonnet" : "opus"), context: x.context || { used: 38_000 + ((k * 53_000) % 150_000), max: 200_000 } })));
     if (route === "GET /api/projects") return json(200, PROJECTS.map((p) => ({ ...p, sessions: sessions.filter((s) => s.cwd === p.path).length })));
     if (route === "GET /api/usage") {
       return json(200, {

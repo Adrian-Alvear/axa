@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="no-anim">
 <aside id="side">
   <div class="side-top">
     <div class="brand"><span class="logo" id="brand-logo"></span><span>AXA</span></div>
@@ -34,11 +34,14 @@
     <div id="settings" class="popover" hidden>
       <div class="pop-title">Settings</div>
       <div class="row"><span>Theme</span><div class="seg" id="theme"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
-      <label class="row"><span>Notifications</span><input type="checkbox" id="set-notify"></label>
-      <div class="row"><label for="set-sound" class="grow">Sound when something needs you</label><button class="link" id="test-sound" title="Play it">Play</button><input type="checkbox" id="set-sound"></div>
-      <label class="row"><span>Launch at login</span><input type="checkbox" id="set-login"></label>
+      <label class="row"><span>Notifications</span><input type="checkbox" class="switch" id="set-notify"></label>
+      <div class="row"><label for="set-sound" class="grow">Sound when something needs you</label><button class="link" id="test-sound" title="Play it">Play</button><input type="checkbox" class="switch" id="set-sound"></div>
+      <label class="row"><span>Keep AXA running in the tray when closed</span><input type="checkbox" class="switch" id="set-tray"></label>
+      <label class="row"><span>Start AXA when I sign in</span><input type="checkbox" class="switch" id="set-login"></label>
       <div class="row muted"><span>Show AXA</span><kbd id="set-shortcut">Ctrl+Alt+A</kbd></div>
       <div class="row muted"><span>Hub</span><span id="set-hub">localhost:4747</span></div>
+      <div class="pop-sep"></div>
+      <button class="row quit" id="quit"><span>Quit AXA</span><kbd>Ctrl+Q</kbd></button>
     </div>
   </div>
 </aside>
@@ -54,6 +57,7 @@
   </div>
   <footer id="compose-wrap">
     <div class="column">
+      <div id="queue" aria-live="polite"></div>
       <form id="composer">
         <textarea id="input" rows="1" placeholder="Message AXA…" spellcheck="true"></textarea>
         <div class="compose-bar">
@@ -65,9 +69,19 @@
       <div class="fine">AXA's sessions can make mistakes. Check what they change before you ship it.</div>
     </div>
   </footer>
+  <footer id="statusbar" aria-label="Status">
+    <span class="it" id="sb-model" title="Model of this conversation"></span>
+    <button class="it" id="sb-context" title="How much of this session's context is used" hidden><span class="lbl">Context</span><span class="mini"><i data-w="0"></i></span><b></b></button>
+    <button class="it" id="sb-limit" title="Usage limit" hidden><span class="lbl">Limit</span><span class="mini"><i data-w="0"></i></span><b></b></button>
+    <button class="it" id="sb-week" title="This week's usage" hidden><span class="lbl">Week</span><span class="mini"><i data-w="0"></i></span><b></b></button>
+    <button class="it" id="sb-cost" title="Spent so far (estimate)" hidden></button>
+    <span class="sep"></span>
+    <button class="it" id="sb-queue" title="Messages waiting to be sent" hidden></button>
+    <button class="it" id="sb-agents" title="Sessions"></button>
+  </footer>
 </main>
 
-<section id="panel" hidden aria-label="Session details">
+<section id="panel" aria-label="Session details" inert>
   <div id="resizer" title="Drag to resize" role="separator" aria-orientation="vertical"></div>
   <div class="panel-head">
     <div class="tabs" role="tablist" id="tabs">
