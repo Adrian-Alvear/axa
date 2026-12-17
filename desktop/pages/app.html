@@ -2,19 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: axa-file:; frame-src axa-file: http://localhost:* http://127.0.0.1:*; font-src 'self'">
 <meta name="color-scheme" content="light dark">
 <title>AXA</title>
+<link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <aside id="side">
   <div class="side-top">
-    <div class="brand"><img src="../build/icon.png" alt=""><span>AXA</span></div>
+    <div class="brand"><span class="logo" id="brand-logo"></span><span>AXA</span></div>
+    <button id="needs-pill" class="needs-pill" title="Everything waiting for you (Ctrl+J)" hidden><span class="dot needs"></span><span>Needs you</span><b id="needs-count">0</b></button>
     <button class="icon-btn" id="collapse" title="Hide sidebar (Ctrl+B)" aria-label="Hide sidebar"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg></button>
   </div>
   <button id="new" class="new-chat" title="Talk to AXA (Ctrl+N)"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg><span>New chat</span></button>
-  <label class="search"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l3.5 3.5"/></svg><input id="q" type="search" placeholder="Search" spellcheck="false" autocomplete="off"></label>
+  <label class="search"><svg viewBox="0 0 20 20"><circle cx="9" cy="9" r="5"/><path d="M13 13l3.5 3.5"/></svg><input id="q" type="search" placeholder="Search" spellcheck="false" autocomplete="off"><kbd>Ctrl K</kbd></label>
   <nav id="lists">
     <section class="group" id="g-projects">
       <button class="group-head" aria-expanded="true"><span>Projects</span><svg class="chev" viewBox="0 0 20 20"><path d="M6 8l4 4 4-4"/></svg></button>
@@ -32,6 +34,7 @@
       <div class="pop-title">Settings</div>
       <div class="row"><span>Theme</span><div class="seg" id="theme"><button data-v="system">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
       <label class="row"><span>Notifications</span><input type="checkbox" id="set-notify"></label>
+      <div class="row"><label for="set-sound" class="grow">Sound when something needs you</label><button class="link" id="test-sound" title="Play it">Play</button><input type="checkbox" id="set-sound"></div>
       <label class="row"><span>Launch at login</span><input type="checkbox" id="set-login"></label>
       <div class="row muted"><span>Show AXA</span><kbd id="set-shortcut">Ctrl+Alt+A</kbd></div>
       <div class="row muted"><span>Hub</span><span id="set-hub">localhost:4747</span></div>
@@ -43,7 +46,7 @@
   <header id="top">
     <button class="icon-btn" id="expand" title="Show sidebar (Ctrl+B)" aria-label="Show sidebar" hidden><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg></button>
     <div class="title"><div id="title">AXA</div><div id="subtitle"></div></div>
-    <button class="icon-btn" id="panel-btn" title="Changes, terminal and usage" aria-label="Toggle side panel"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/></svg></button>
+    <button class="icon-btn" id="panel-btn" title="Show the side panel (Ctrl+.)" aria-label="Toggle the side panel" aria-pressed="false"><svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/></svg></button>
   </header>
   <div id="scroll">
     <div id="conv" class="column"></div>
@@ -63,13 +66,30 @@
   </footer>
 </main>
 
-<section id="panel" hidden>
-  <div class="tabs" role="tablist"><button data-tab="changes" class="on">Changes</button><button data-tab="terminal">Terminal</button><button data-tab="usage">Usage</button></div>
+<section id="panel" hidden aria-label="Session details">
+  <div id="resizer" title="Drag to resize" role="separator" aria-orientation="vertical"></div>
+  <div class="panel-head">
+    <div class="tabs" role="tablist" id="tabs">
+      <button data-tab="overview">Overview</button>
+      <button data-tab="changes">Changes<span class="n"></span></button>
+      <button data-tab="screenshots">Screenshots<span class="n"></span></button>
+      <button data-tab="artifacts">Artifacts<span class="n"></span></button>
+      <button data-tab="previews">Previews<span class="n"></span></button>
+      <button data-tab="terminal">Terminal</button>
+      <button data-tab="usage">Usage</button>
+    </div>
+    <button class="icon-btn close" id="panel-close" title="Close the panel (Ctrl+.)" aria-label="Close the panel"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
+  </div>
   <div id="panel-body"></div>
 </section>
 
+<div id="lightbox" hidden role="dialog" aria-modal="true"></div>
+
+<script src="../lib/logo.js"></script>
 <script src="../lib/markdown.js"></script>
 <script src="../lib/view.js"></script>
+<script src="../lib/approval.js"></script>
+<script src="../lib/diff.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

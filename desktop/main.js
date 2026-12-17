@@ -8,12 +8,12 @@
 // from the user's own AXA home (in WSL, through \\wsl.localhost), kept in memory, and never logged or put in a URL.
 "use strict";
 
-const { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, nativeImage, nativeTheme, protocol, session, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const hubApi = require("./lib/hub.js");
 const status = require("./lib/status.js");
-const { iconPng } = require("./lib/icons.js");
+const { iconPng, defaultLogo } = require("./lib/icons.js");
 const { createBridge, followEvents } = require("./lib/bridge.js");
 const { linkInArgs, parseLink } = require("./lib/deeplink.js");
 
@@ -27,10 +27,12 @@ if (profile && /^[\w-]{1,32}$/.test(profile)) app.setPath("userData", path.join(
 // --tour=<dir>: render off screen, step through the main views, save PNGs there, quit (docs and checks)
 const tourDir = flag("tour");
 app.setName("AXA");
+// axa-file://s/<session>/<path>: a session's listed images and artifacts, fetched by the main process (the page has no token)
+protocol.registerSchemesAsPrivileged([{ scheme: "axa-file", privileges: { standard: true, secure: true, stream: true } }]);
 if (process.platform === "win32") app.setAppUserModelId(profile ? `${APP_ID}.${profile}` : APP_ID);
 
 // ---------- settings: <userData>/config.json ----------
-/** @type {{ url?: string, tokenFile?: string, shortcut?: string, theme?: "system" | "light" | "dark", notify?: { needs?: boolean, finished?: boolean, failed?: boolean } }} */
+/** @type {{ url?: string, tokenFile?: string, shortcut?: string, theme?: "system" | "light" | "dark", notify?: { needs?: boolean, finished?: boolean, failed?: boolean }, sound?: boolean }} */
 let config = {};
 const configFile = () => path.join(app.getPath("userData"), "config.json");
 function loadConfig() {
@@ -75,6 +77,8 @@ let pollTimer = /** @type {NodeJS.Timeout | null} */ (null);
 /** @type {(() => void) | null} */ let stopEvents = null;
 const live = new Set(); // shown notifications (kept referenced so their click still works)
 const bridge = createBridge({ hub: () => hub, token: () => token });
+/** @type {{ distro: string, home: string } | null} */ let wsl = null;
+const revealable = new Set(); // file paths the hub listed for a session (only these can be shown in a folder)
 
 const exePath = () => process.env.PORTABLE_EXECUTABLE_FILE || process.execPath; // the portable .exe, not its unpacked copy
 const appIcon = () => nativeImage.createFromPath(path.join(__dirname, "build", process.platform === "win32" ? "icon.ico" : "icon.png"));
@@ -89,6 +93,7 @@ async function start() {
   if (!profile && !tourDir) registerProtocol();
   Menu.setApplicationMenu(null);
   wireIpc();
+  wireFiles();
   await findToken();
   createTray();
   if (!process.argv.includes("--hidden")) createWindow();
@@ -103,8 +108,8 @@ async function start() {
 
 // ---------- the token ----------
 async function findToken() {
-  const wsl = process.platform === "win32" && !flag("token-file") ? await hubApi.findWsl() : null;
-  const files = hubApi.tokenCandidates({ config: { tokenFile: flag("token-file") || config.tokenFile }, wsl });
+  if (process.platform === "win32" && !wsl) wsl = await hubApi.findWsl();
+  const files = hubApi.tokenCandidates({ config: { tokenFile: flag("token-file") || config.tokenFile }, wsl: flag("token-file") ? null : wsl });
   token = hubApi.readToken(files);
   log(token ? "console key found" : `console key not found (looked in ${files.length} place${files.length === 1 ? "" : "s"})`);
 }
@@ -116,7 +121,21 @@ function wireIpc() {
     try { return url.startsWith("file:") && path.resolve(decodeURIComponent(new URL(url).pathname).replace(/^\/([A-Za-z]:)/, "$1")).startsWith(PAGES); } catch { return false; }
   };
   const deny = { ok: false, status: 403, error: "not allowed" };
-  ipcMain.handle("axa:get", (e, p) => (ours(e) ? bridge.get(p) : deny));
+  ipcMain.handle("axa:get", async (e, p) => {
+    if (!ours(e)) return deny;
+    const r = await bridge.get(p);
+    if (r.ok && /\/(images|artifacts)$/.test(String(p)) && Array.isArray(r.data)) for (const f of r.data) if (f && typeof f.path === "string") revealable.add(f.path);
+    return r;
+  });
+  // a listed text artifact (markdown, logs), for the in-app preview
+  ipcMain.handle("axa:text", async (e, id, p) => {
+    if (!ours(e)) return deny;
+    const r = await bridge.file(id, p);
+    if (!r.ok || !r.bytes) return { ok: false, status: r.status, error: r.error };
+    if (!/^(text\/|application\/json)/.test(String(r.type))) return { ok: false, status: 415, error: "not a text file" };
+    return { ok: true, status: 200, data: r.bytes.toString("utf8").slice(0, 400_000) };
+  });
+  ipcMain.on("axa:reveal", (e, p) => { if (ours(e) && typeof p === "string" && revealable.has(p)) reveal(p); });
   ipcMain.handle("axa:send", async (e, id, text) => { if (!ours(e)) return deny; const r = await bridge.send(id, text); log(`sent a message to ${id}: ${r.ok ? "ok" : r.status}`); setTimeout(poll, 300); return r; });
   ipcMain.handle("axa:answer", async (e, id, n, label) => { if (!ours(e)) return deny; const r = await bridge.answer(id, n, label); log(`answered ${id} with option ${n}: ${r.ok ? "ok" : r.status}`); setTimeout(poll, 300); return r; });
   ipcMain.handle("axa:start", async (e, o) => { if (!ours(e)) return deny; const r = await bridge.start(o); log(`start ${o && o.mode}: ${r.ok ? "ok" : r.status}`); setTimeout(poll, 300); return r; });
@@ -125,6 +144,7 @@ function wireIpc() {
     if (patch && typeof patch === "object") {
       if (["system", "light", "dark"].includes(patch.theme)) { config.theme = patch.theme; nativeTheme.themeSource = patch.theme; }
       if (typeof patch.notify === "boolean") config.notify = { needs: patch.notify, finished: patch.notify, failed: patch.notify };
+      if (typeof patch.sound === "boolean") config.sound = patch.sound;
       if (typeof patch.login === "boolean") app.setLoginItemSettings({ openAtLogin: patch.login, path: exePath(), args: ["--hidden"] });
       saveConfig(); lastTray = ""; updateTray();
     }
@@ -134,14 +154,46 @@ function wireIpc() {
   ipcMain.on("axa:open-external", (e, url) => { if (ours(e)) openOutside(String(url)); });
   ipcMain.on("axa:retry", () => { failures = 0; poll(); });
 }
-const settingsView = () => ({ theme: config.theme || "system", notify: notifyOn("needs") || (!!tourDir && config.notify?.needs !== false), login: app.getLoginItemSettings({ path: exePath(), args: ["--hidden"] }).openAtLogin, shortcut: shortcut(), hub });
+const settingsView = () => ({ theme: config.theme || "system", notify: notifyOn("needs") || (!!tourDir && config.notify?.needs !== false), sound: !!config.sound, logo: defaultLogo(), login: app.getLoginItemSettings({ path: exePath(), args: ["--hidden"] }).openAtLogin, shortcut: shortcut(), hub });
+
+// ---------- a session's files (Screenshots, Artifacts) ----------
+function wireFiles() {
+  // axa-file://s/<session>/<encoded path>: the bytes come from the hub, and only for files it listed for that session
+  protocol.handle("axa-file", async (req) => {
+    const m = /^axa-file:\/\/s\/([A-Za-z0-9_-]{1,64})\/([^?#]+)$/.exec(req.url);
+    if (!m) return new Response("bad address", { status: 400 });
+    let p;
+    try { p = decodeURIComponent(m[2]); } catch { return new Response("bad address", { status: 400 }); }
+    const r = await bridge.file(m[1], p);
+    if (!r.ok || !r.bytes) return new Response(r.error || "not found", { status: r.status || 404 });
+    // previews are static: no scripts, no network, nothing but the file's own styles and images
+    const type = r.type === "text/markdown" ? "text/plain; charset=utf-8" : r.type === "text/html" ? "text/html; charset=utf-8" : String(r.type);
+    return new Response(new Uint8Array(r.bytes), { headers: { "content-type": type, "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; img-src data: axa-file:; style-src 'unsafe-inline'; font-src data:; sandbox" } });
+  });
+  // the app's pages never talk to the hub themselves (frames included): only the main process does, with the token
+  const hubOrigin = () => { try { return new URL(hub).host; } catch { return ""; } };
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*"] }, (d, cb) => {
+    let host = "";
+    try { host = new URL(d.url).host; } catch { /* ignore */ }
+    const port = hubOrigin().split(":")[1];
+    cb({ cancel: !!port && (host === `localhost:${port}` || host === `127.0.0.1:${port}`) });
+  });
+}
+
+/** Show a file the hub listed in the OS's file manager (from Windows, a WSL path goes through \\wsl.localhost). @param {string} p */
+function reveal(p) {
+  const local = process.platform === "win32" && p.startsWith("/") && wsl ? `\\\\wsl.localhost\\${wsl.distro}${p.replace(/\//g, "\\")}` : p;
+  log("show a session file in its folder");
+  shell.showItemInFolder(local);
+}
 
 // ---------- the window ----------
 function createWindow() {
   win = new BrowserWindow({
     width: 1360, height: 860, minWidth: 720, minHeight: 500, show: false, title: "AXA", icon: appIcon(),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e1419" : "#f6f8fa", autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true, offscreen: !!tourDir },
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#18181b" : "#fbfbfb", autoHideMenuBar: true,
+    // plugins: the built-in PDF viewer, for PDF artifacts
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true, plugins: true, offscreen: !!tourDir },
   });
   win.on("page-title-updated", (e) => e.preventDefault());
   if (!tourDir) win.once("ready-to-show", () => win?.show());
@@ -171,7 +223,7 @@ function showView(v) {
   if (!win) return;
   view = v; pageReady = false;
   if (v === "app") win.loadFile(path.join(PAGES, "app.html")).catch(() => {});
-  else win.loadFile(path.join(PAGES, "status.html"), { query: { state: v, hub } }).catch(() => {});
+  else win.loadFile(path.join(PAGES, "status.html"), { query: { state: v, hub, logo: defaultLogo() } }).catch(() => {});
 }
 const send = (/** @type {string} */ ch, /** @type {any} */ v) => { if (win && pageReady) win.webContents.send(ch, v); };
 const pushState = () => send("axa:state", { state, hub });
@@ -216,7 +268,7 @@ async function poll() {
     counts = status.countSessions(sessions);
     const { alerts, next: n } = status.diffAlerts(seen, sessions);
     seen = n;
-    for (const a of alerts) notify(a);
+    for (const a of alerts) { notify(a); send("axa:alert", { kind: a.kind, id: a.id }); }
     send("axa:sessions", sessions);
   } else if (state !== "online") {
     counts = null;
@@ -237,7 +289,8 @@ async function poll() {
 /** @param {status.Alert} a */
 function notify(a) {
   if (!notifyOn(a.kind) || !Notification.isSupported()) return;
-  const n = new Notification({ title: a.title, body: a.body, icon: appIcon(), silent: a.kind === "finished", urgency: a.kind === "needs" ? "critical" : "normal" });
+  // with the app's own chime on, the toast is silent (the page plays the chime)
+  const n = new Notification({ title: a.title, body: a.body, icon: appIcon(), silent: a.kind === "finished" || !!config.sound, urgency: a.kind === "needs" ? "critical" : "normal" });
   live.add(n);
   n.on("click", () => { live.delete(n); openSession(a.id); });
   n.on("close", () => live.delete(n));
@@ -316,38 +369,55 @@ function registerProtocol() {
   else app.setAsDefaultProtocolClient("axa");
 }
 
-// ---------- the tour (--tour=<dir>, with a demo hub): screenshots of the main views ----------
+// ---------- the tour (--tour=<dir>, with a demo hub): screenshots of every view, light and dark ----------
 /** @param {string} dir */
 async function tour(dir) {
   const wait = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (/** @type {() => boolean} */ ok, ms = 15000) => { const t = Date.now(); while (!ok() && Date.now() - t < ms) await wait(200); return ok(); };
   const js = (/** @type {string} */ code) => win?.webContents.executeJavaScript(code).catch(() => null);
-  const shot = async (/** @type {string} */ name) => {
-    await wait(1600);
+  const page = (/** @type {string} */ call) => js(`window.axaTour && window.axaTour.${call}`);
+  /** @param {string} name @param {number} [settle] */
+  const shot = async (name, settle = 1500) => {
+    await wait(settle);
     const img = await win?.webContents.capturePage();
     if (img) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, `${name}.png`), img.toPNG()); log(`tour: ${name}`); }
   };
-  const openId = (/** @type {string} */ id) => send("axa:open-session", id);
+  const openId = async (/** @type {string} */ id) => { send("axa:open-session", id); await wait(700); };
+  const pause = (/** @type {number} */ ms) => fetch(`${hub}/__demo/pause`, { method: "POST", headers: { cookie: `axa_token=${token}`, "content-type": "application/json" }, body: JSON.stringify({ ms }) }).catch(() => {});
   try {
-    nativeTheme.themeSource = "light";
-    if (!(await until(() => pageReady && state === "online"))) { log("tour: the hub never came up"); await shot("0-not-online"); }
-    await shot("1-commander-light");
-    openId("t2"); await wait(800);
-    await js(`document.querySelectorAll("details.steps")[0]?.setAttribute("open", "")`);
-    await shot("2-session-transcript-light");
-    openId("t3"); await shot("3-needs-you-light");
-    nativeTheme.themeSource = "dark";
-    openId("t3"); await shot("4-needs-you-dark");
-    openId("t2"); await wait(600); await js(`document.getElementById("panel-btn").click()`); await shot("5-session-changes-dark");
-    await js(`document.getElementById("panel-btn").click()`);
-    openId("commander"); await wait(600);
-    await js(`(() => { const i = document.getElementById("input"); i.value = "Yes, start a fix session for billing."; i.dispatchEvent(new Event("input")); document.getElementById("send").click(); })()`);
-    await wait(4200); await shot("6-commander-reply-dark");
-    // the daemon "goes down" (the demo hub's pause), then comes back
-    await fetch(`${hub}/__demo/pause`, { method: "POST", headers: { cookie: `axa_token=${token}`, "content-type": "application/json" }, body: JSON.stringify({ ms: 14000 }) }).catch(() => {});
-    if (await until(() => view === "offline", 20000)) await shot("7-daemon-down-dark");
-    nativeTheme.themeSource = "light";
-    await wait(400); await shot("8-daemon-down-light");
+    win?.setSize(1440, 900);
+    for (const theme of /** @type {const} */ (["light", "dark"])) {
+      nativeTheme.themeSource = theme;
+      if (!(await until(() => pageReady && state === "online", 30000))) { log("tour: the hub never came up"); await shot(`0-not-online-${theme}`); continue; }
+      await wait(1200);
+      await page("setPanel(false)");
+      await openId("commander"); await shot(`01-commander-${theme}`);
+      await openId("t2"); await js(`document.querySelectorAll("details.steps")[1]?.setAttribute("open", "")`); await shot(`02-session-${theme}`);
+      await openId("t3"); await shot(`03-needs-you-card-${theme}`);
+      await openId("t7"); await page(`decline("t7")`); await js(`(() => { const t = document.getElementById("decline-reason"); if (t) t.value = "Wait until billing's fix is on main, then push."; })()`); await shot(`04-needs-you-decline-${theme}`);
+      await openId("inbox"); await shot(`05-needs-you-inbox-${theme}`);
+      await openId("t2"); await page("width(560)"); await page("setPanel(true)"); await page(`tab("overview")`); await shot(`06-panel-overview-${theme}`);
+      await page(`diffMode("unified")`); await page(`tab("changes")`); await shot(`07-panel-changes-${theme}`);
+      await page("width(760)"); await page(`diffMode("split")`); await shot(`08-panel-changes-split-${theme}`);
+      await page(`diffMode("unified")`); await page("width(560)");
+      await page(`tab("terminal")`); await shot(`09-panel-terminal-${theme}`);
+      await page(`tab("usage")`); await shot(`10-panel-usage-${theme}`);
+      await openId("t3"); await page(`tab("screenshots")`); await shot(`11-panel-screenshots-${theme}`, 2200);
+      await page("compare()"); await shot(`12-screenshots-compare-${theme}`, 1800); await page("closeLightbox()");
+      await page("width(640)"); await page(`tab("artifacts")`); await page("artifact(null)"); await shot(`13-panel-artifacts-${theme}`);
+      await js(`document.querySelector('[data-artifact$="release-notes.html"]')?.click()`); await shot(`14-artifact-html-preview-${theme}`, 2200);
+      await js(`document.querySelector('[data-artifact-back]')?.click()`); await wait(500);
+      await js(`document.querySelector('[data-artifact$="CHANGELOG.md"]')?.click()`); await shot(`15-artifact-markdown-preview-${theme}`, 1800);
+      await page("artifact(null)");
+      await page(`tab("previews")`); await shot(`16-panel-previews-${theme}`, 2600);
+      await page("width(560)");
+      await openId("t4"); await page(`tab("screenshots")`); await shot(`17-panel-empty-state-${theme}`);
+      await page("setPanel(false)");
+      // the daemon "goes down" (the demo hub's pause), then comes back
+      await pause(9000);
+      if (await until(() => view === "offline", 20000)) await shot(`18-daemon-down-${theme}`, 600);
+      await until(() => view === "app" && pageReady && state === "online", 30000);
+    }
   } finally {
     quitting = true; app.quit();
   }
