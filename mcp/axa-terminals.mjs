@@ -186,6 +186,55 @@ const TOOLS = [
     run: async ({ project, cwd, mode, worktree, wait }) => api("/api/terms", { method: "POST", body: { project, cwd, mode: mode || "claude", worktree: worktree || undefined, wait: wait === true } }),
   },
   {
+    name: "create_tickets",
+    description:
+      "Turn the user's requests into tickets (load the `tickets` skill first). One ticket per distinct request: title, the user's words verbatim in request, testable acceptance criteria, touches (files/folders it will likely change: the planner uses them to run tickets in parallel or one after another), size S/M/L, ui (visual change), depends_on (ticket ids, or \"#2\" for the 2nd ticket of this call), and context (files [{path, lines, why}], attachments: paste/screenshot paths, notes, decisions, constraints). AXA adds the rest of the context pack itself (CLAUDE.md, the handoff's next steps and decisions, files the request names, standard rules). project (or cwd) and base apply to all. Tickets start as new: nothing runs until dispatch_tickets.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string" }, cwd: { type: "string" }, base: { type: "string", description: "Base branch (default: the repo's current branch)" },
+        tickets: { type: "array", items: { type: "object", properties: {
+          title: { type: "string" }, request: { type: "string", description: "The user's words, verbatim" }, acceptance: { type: "array", items: { type: "string" } },
+          touches: { type: "array", items: { type: "string" } }, area: { type: "array", items: { type: "string" } }, size: { type: "string", enum: ["S", "M", "L"] }, ui: { type: "boolean" },
+          preview: { type: "string", description: "UI tickets: a URL or file to screenshot after integration" }, depends_on: { type: "array", items: { type: "string" } }, project: { type: "string" }, context: { type: "object" },
+        }, required: ["title", "request"] } },
+      },
+      required: ["tickets"],
+    },
+    run: async ({ project, cwd, base, tickets }) => {
+      const r = await api("/api/tickets", { method: "POST", body: { project, repo: cwd, base, tickets } });
+      const { ticketTable } = await import("../src/core/tickets.mjs");
+      return `${ticketTable(r.tickets)}\n\nShow this table to the user. Nothing runs until dispatch_tickets.`;
+    },
+  },
+  {
+    name: "list_tickets",
+    description: "The tickets board: every ticket with its status (new, ready, in_progress, needs_you, in_review, done, failed), size, dependencies, batch and worker session, plus the batches (merged tickets, checks, review verdict). id: one ticket in full (request, acceptance, context, log).",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, status: { type: "string", description: "Only these statuses, comma-separated" } } },
+    run: async ({ id, status }) => {
+      if (id) return untrusted(JSON.stringify(await api(`/api/tickets/${encodeURIComponent(id)}`), null, 2)) + `\n\n${UNTRUSTED_NOTE}`;
+      const q = await api(`/api/tickets${status ? `?status=${encodeURIComponent(status)}` : ""}`);
+      const bs = q.batches.map((b) => `batch-${b.n} ${b.state} (${b.branch}): ${b.tickets.map((t) => `${t.id} ${t.status}`).join(", ")}${b.checks ? `; checks ${b.checks.ok ? "pass" : "FAIL"}` : ""}${b.review ? `; review ${b.review.verdict || "running"}` : ""}`);
+      return `${untrusted(q.text)}${bs.length ? `\n\nBatches:\n${bs.join("\n")}` : ""}\nmax parallel ${q.settings.maxParallel}, auto ${q.settings.auto ? "on" : "off"}`;
+    },
+  },
+  {
+    name: "dispatch_tickets",
+    description: "Start tickets: plans the new ones (overlapping tickets are merged or made to wait on each other; independent ones run in parallel), then opens one worktree session per ticket (branch axa/t-<n>) and gives it the ticket's brief as a /goal, up to the max-parallel setting and the usage budget; the rest are queued and start as slots free. When a batch is done, AXA integrates it into axa/batch-<n> (checks once, milestone review), never pushing. ids: only these tickets (default: all new and ready).",
+    inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } } },
+    run: async ({ ids }) => {
+      const r = await api("/api/tickets/dispatch", { method: "POST", body: ids?.length ? { ids } : {} });
+      return [...r.plan.merge.map((m) => `merged ${m.from} into ${m.into} (${m.why})`), ...r.plan.serialize.map((x) => `${x.ticket} waits on ${x.after} (${x.why})`),
+        ...r.started.map((x) => `started ${x.id} in session ${x.session}`), ...r.queued.map((q) => `queued ${q.id}: ${q.why}`)].join("\n") || "Nothing ready to start.";
+    },
+  },
+  {
+    name: "update_ticket",
+    description: "Change a ticket: its status (e.g. failed -> ready to retry, in_review -> in_progress to reopen), a line in its log, or fields before it starts (title, acceptance, touches, depends_on, size, ui, preview, base). Workers report through their own worktree; this is for you.",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, status: { type: "string" }, log: { type: "string" }, fields: { type: "object" } }, required: ["id"] },
+    run: async ({ id, status, log, fields }) => { const t = await api(`/api/tickets/${encodeURIComponent(id)}`, { method: "POST", body: { status, log, fields } }); return `${t.id} ${t.status}: ${t.title}`; },
+  },
+  {
     name: "close_session",
     description: "Close a session (stops whatever is running in it). Only when the user asked, or the session is finished and no longer needed. remove_worktree: for a session in its own worktree, also remove that folder; git refuses if it has uncommitted changes, and the branch is always kept.",
     inputSchema: { type: "object", properties: { id: { type: "string" }, remove_worktree: { type: "boolean" } }, required: ["id"] },
