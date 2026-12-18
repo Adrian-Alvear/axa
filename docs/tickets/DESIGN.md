@@ -124,7 +124,17 @@ grouped by batch; `needs_you` tickets link to the Needs-you card of their sessio
 
 ## 7. Speed
 
-See "Measured" below (demo: `node scripts/tickets-demo.mjs`).
+Demo: `node scripts/tickets-demo.mjs <scratch dir> [--mode sequential|parallel|both]`. It builds a sample repo
+(`textkit`: a tiny Node library and a page), starts a **separate test hub** (its own port, `AXA_HOME` and tmux
+socket, `AXA_EXTRA_ROOTS` = the scratch dir), sends one message with 4 requests, and times it from dispatch until
+every ticket is done or failed: once with `maxParallel` 1 (sequential) and once with 4 (parallel).
+
+**Measured** (2026-12-17, first run): intake split the message into 4 tickets with separate `touches`
+(src/slug.mjs, src/truncate.mjs, index.html, src/words.mjs). The planner found no overlap and all 4 started at
+the same moment, in 4 worktree sessions. Every session then stopped at Claude Code's folder-trust prompt for the
+scratch repo, and the hub moved each ticket to `needs_you` with the trust hint. Trusting a folder is the user's
+decision (the trust command, run by the user on `<scratch>/textkit`), so the timed comparison waits for that; the
+speedup goes here after it.
 
 ## Turning it on in the live AXA (Adrian approves separately)
 
