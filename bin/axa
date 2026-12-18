@@ -35,7 +35,14 @@ const USAGE = `AXA: one place for all your Claude Code sessions, chats and agent
   axa trust <path>     trust a project (its git repo root) for Claude Code, so sessions AXA starts there
                        don't stop on the folder-trust prompt. Your decision: only you run it, never a session
   axa voice install kokoro [--yes]    a better, offline neural voice (~380 MB); uninstall kokoro removes it
-  axa voice status     the voice engine, whether Kokoro is installed, its test timing`;
+  axa voice status     the voice engine, whether Kokoro is installed, its test timing
+  axa tickets [--json] [--status s]   the tickets board: one row per request, its status, batch and worker
+  axa tickets new "<message>" --project p [--base b]   split a message into tickets (one per request)
+  axa tickets go [T-1 T-2...]   plan the new tickets and start them (in parallel, up to tickets.maxParallel)
+  axa tickets batches  the batches: merged tickets, checks, review verdict
+  axa tickets integrate <n>   integrate batch n now (merge into axa/batch-n, checks, review; never pushes)
+  axa ticket <id>      one ticket: request, acceptance, context, log
+  axa ticket update <id> [--status s] [--log "..."]   change a ticket's status or add to its log`;
 
 async function daemon() {
   if (await ensureDaemon()) return;
@@ -124,6 +131,65 @@ async function resetMilestone() {
     const { key, removed } = forgetMilestone(cwd);
     console.log(removed ? `Forgot the milestone of ${key} (${removed.verdict} at ${String(removed.sha).slice(0, 12)}); the next review picks its base afresh.` : `No milestone stored for ${key}.`);
   } catch (e) { console.error(`axa review: ${e.message}`); process.exit(1); }
+}
+
+// ---------- tickets ----------
+async function ticketsCli(which) {
+  const words = rest.filter((a) => !a.startsWith("--"));
+  const opt = (name) => { const i = rest.indexOf(`--${name}`); return i >= 0 && rest[i + 1] && !rest[i + 1].startsWith("--") ? rest[i + 1] : undefined; };
+  const fail = (e) => { console.error(`axa ${which}: ${e.message || e}`); process.exit(1); };
+  const show = (t) => {
+    console.log(`${t.id}  ${t.title}\n  status ${t.status} · size ${t.size}${t.ui ? " · UI" : ""} · ${t.project || t.repo || "no project"}${t.base ? ` from ${t.base}` : ""} · branch ${t.branch}${t.batch ? ` · batch ${t.batch}` : ""}${t.session ? ` · session ${t.session}` : ""}`);
+    console.log(`  request: ${one(t.request).slice(0, 400)}`);
+    for (const a of t.acceptance) console.log(`  ✓ ${one(a)}`);
+    if (t.depends_on.length) console.log(`  waits on ${t.depends_on.join(", ")}`);
+    if (t.touches.length) console.log(`  touches ${t.touches.join(", ")}`);
+    if (t.context.files.length) console.log(`  files: ${t.context.files.map((f) => `${f.path}${f.lines ? `:${f.lines}` : ""}`).join(", ")}`);
+    for (const l of t.log.slice(-8)) console.log(`  ${new Date(l.at).toLocaleTimeString([], { hour12: false })}  ${l.by.padEnd(10)} ${one(l.text)}`);
+  };
+  try {
+    if (which === "ticket" && words[0] === "update") {
+      if (!words[1]) fail("usage: axa ticket update <id> [--status s] [--log \"...\"]");
+      show(await api(`/api/tickets/${encodeURIComponent(words[1])}`, { method: "POST", body: { status: opt("status"), log: opt("log") } }));
+      return;
+    }
+    if (which === "ticket") { if (!words[0]) fail("which ticket? axa ticket T-3"); show(await api(`/api/tickets/${encodeURIComponent(words[0])}`)); return; }
+    const sub = words[0];
+    if (sub === "new") {
+      const message = words.slice(1).join(" ");
+      if (!message) fail('usage: axa tickets new "<message>" --project <name> [--base <branch>]');
+      const r = await api("/api/tickets", { method: "POST", body: { message, project: opt("project"), repo: opt("repo") ? resolve(opt("repo")) : undefined, base: opt("base"), by: "cli" } });
+      const { ticketTable } = await import(join(root, "src", "core", "tickets.mjs"));
+      console.log(ticketTable(r.tickets));
+      console.log("Start them with: axa tickets go");
+      return;
+    }
+    if (sub === "go") {
+      const r = await api("/api/tickets/dispatch", { method: "POST", body: words.length > 1 ? { ids: words.slice(1) } : {} });
+      for (const m of r.plan.merge) console.log(`merged ${m.from} into ${m.into} (${m.why})`);
+      for (const x of r.plan.serialize) console.log(`${x.ticket} waits on ${x.after} (${x.why})`);
+      for (const x of r.started) console.log(`started ${x.id} in session ${x.session}`);
+      for (const q of r.queued) console.log(`queued ${q.id}: ${q.why}`);
+      if (!r.started.length && !r.queued.length) console.log("Nothing ready to start.");
+      return;
+    }
+    if (sub === "batches") {
+      const bs = await api("/api/tickets/batches");
+      if (flags.has("--json")) return console.log(JSON.stringify(bs, null, 2));
+      if (!bs.length) return console.log("No batches yet.");
+      for (const b of bs) console.log(`batch-${b.n}  ${b.state.padEnd(11)} ${b.branch}  ${b.tickets.map((t) => `${t.id}:${t.status}`).join(" ")}${b.checks ? `  checks ${b.checks.ok ? "pass" : "FAIL"}` : ""}${b.review ? `  review ${b.review.verdict || "running"}` : ""}`);
+      return;
+    }
+    if (sub === "integrate") {
+      const b = await api(`/api/tickets/batches/${Number(words[1])}/integrate`, { method: "POST" });
+      console.log(`batch-${b.n}: ${b.state}; merged ${b.merged.join(", ") || "nothing"}; checks ${b.checks ? (b.checks.ok ? "pass" : "FAIL") : "not run"}`);
+      for (const l of (b.log || []).slice(-10)) console.log(`  ${one(l.text)}`);
+      return;
+    }
+    const q = await api(`/api/tickets${opt("status") ? `?status=${encodeURIComponent(opt("status"))}` : ""}`);
+    if (flags.has("--json")) return console.log(JSON.stringify(q.tickets, null, 2));
+    console.log(q.text);
+  } catch (e) { fail(e); }
 }
 
 switch (cmd) {
@@ -270,6 +336,7 @@ switch (cmd) {
     const { main } = await import(join(root, "src", "core", "kokoro-install.mjs"));
     process.exit(await main(rest));
   }
+  case "tickets": case "ticket": await daemon(); await ticketsCli(cmd); break;
   case "help": case "--help": case "-h": console.log(USAGE); break;
   default: console.log(USAGE); process.exit(1);
 }

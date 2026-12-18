@@ -31,6 +31,11 @@ import { branchFacts, capRefusal, createCheckTracker, createSendQueue, maxWorkin
 import { briefNotification, briefTick, reviewProjects } from "./projects.mjs";
 import { MORE_DETAIL, firstLine, notesNeedSummary, prefetchSummary, spokenReply, summaryMode } from "./summary.mjs";
 import { readMilestones } from "./milestone.mjs";
+import { createStore, normId, STATUSES, ticketTable } from "./tickets.mjs";
+import { createTicketd, DEFAULTS as TICKET_DEFAULTS } from "./ticketd.mjs";
+import { contextPack, draftsFrom } from "./intake.mjs";
+import { spawnSync } from "node:child_process";
+import { home } from "../paths.mjs";
 
 // every project in progress (projects.mjs; cached 60 s, sessions always fresh)
 const projectReview = (fresh = false) => reviewProjects({ projects: listProjects(), sessions: S.listSessions(), reviews: listMilestoneReviews(), stored: readMilestones(), fresh });
@@ -300,6 +305,62 @@ function reviewQueue() {
   const list = sortQueue(rows);
   return { rows: list, text: queueText(list), waiting: capQueue.list(), max_working: maxWorking(uiCfg()) };
 }
+// ---------- tickets (docs/tickets/DESIGN.md): one request -> one ticket -> its own worktree session ----------
+const ticketCfg = () => ({ ...TICKET_DEFAULTS, ...(uiCfg().tickets || {}) });
+const ticketDir = process.env.AXA_TICKETS_DIR || uiCfg().tickets?.dir || join(home, "tickets");
+const tstamp = () => new Date().toISOString();
+const tickets = createStore(expand(ticketDir), {
+  onChange: (t, c) => logEvent({ event: "Ticket", terminal: "tickets", role: "console", ticket: t.id, status: t.status, from: c.from, session: t.session || undefined, summary: `${t.id} ${t.title}: ${c.from ? `${c.from} → ${c.to}` : "created"}${c.text && c.from ? ` · ${c.text}` : ""}`.slice(0, 300) }),
+});
+// UI tickets: desktop + phone screenshots of ticket.preview (a URL, or a file in the batch worktree)
+function shootTicket(t, wt) {
+  if (!t.preview) return [];
+  const url = /^https?:\/\//.test(t.preview) ? t.preview : `file://${join(wt, t.preview)}`;
+  const out = join(tickets.dir, "shots", t.id);
+  spawnSync(process.execPath, [join(pluginRoot, "scripts", "shot.mjs"), url, out, "--wait=800"], { timeout: 60_000, stdio: "ignore" });
+  return ["desktop.png", "phone.png"].map((f) => join(out, f)).filter(existsSync);
+}
+const ticketd = createTicketd({
+  store: tickets,
+  sessions: { create: (o) => S.createSession(o), list: () => S.listSessions(), send: (id, text) => S.sendText(id, text, { enter: true, confirmed: false }) },
+  settings: ticketCfg,
+  limits: () => readLimits(),
+  review: ({ cwd, base, goal }) => startMilestone({ cwd, base, goal, source: "commander" }),
+  reviewOf: (id) => getMilestoneReview(id),
+  shoot: shootTicket,
+  pluginRoot,
+  log: (text) => console.log(`[${tstamp()}] tickets: ${text}`),
+});
+setInterval(() => { ticketd.tick().catch((e) => console.log(`[${tstamp()}] tickets: tick failed: ${e.message}`)); }, Number(process.env.AXA_TICKET_TICK_MS) || 5_000).unref();
+// a project name or a folder -> the repo path
+function repoOf(b) {
+  if (b.repo || b.cwd) { const p = expand(String(b.repo || b.cwd)); if (!inAllowed(p) || !existsSync(p)) throw new Error(`${p}: not an existing folder AXA may work in`); return p; }
+  if (b.project) {
+    const ps = listProjects(), p = ps.find((x) => x.name.toLowerCase() === String(b.project).toLowerCase());
+    if (!p) throw Object.assign(new Error(`No project called "${b.project}". Known: ${ps.map((x) => x.name).join(", ") || "none"}`), { code: 404 });
+    return p.path;
+  }
+  return null;
+}
+// POST /api/tickets: { tickets: [...] } (the commander's split), or { message } (the fallback splitter); with
+// project/repo/base for all. Every ticket gets the automatic context pack, merged with what it already carries.
+function createTickets(b) {
+  const repo = repoOf(b), project = b.project || (repo ? repo.split("/").pop() : null);
+  const drafts = Array.isArray(b.tickets) ? b.tickets : typeof b.message === "string" ? draftsFrom(b.message, { repo, project, base: b.base, attachments: b.attachments || [] }) : [];
+  if (!drafts.length) throw new Error("nothing to create: give tickets: [...] or a message");
+  const made = [];
+  for (const d of drafts.slice(0, 20)) {
+    const r = d.repo || d.project ? repoOf(d) : repo;
+    const ctx = d.context || {};
+    const context = contextPack({ repo: r, request: d.request || "", preamble: "", attachments: ctx.attachments || b.attachments || [], files: ctx.files || [], notes: ctx.notes || [], decisions: ctx.decisions || [], constraints: ctx.constraints || [] });
+    // depends_on may name a ticket of this same call by its position ("#1")
+    const deps = (d.depends_on || []).map((x) => (/^#\d+$/.test(x) ? made[Number(x.slice(1)) - 1]?.id : x)).filter(Boolean);
+    made.push(tickets.create({ ...d, repo: r, project: d.project || project, base: d.base || b.base || null, depends_on: deps, context }, { by: b.by === "cli" ? "cli" : "commander" }));
+  }
+  return made;
+}
+const batchView = (x) => ({ ...x, tickets: x.tickets.map((i) => { const t = tickets.get(i); return t ? { id: t.id, title: t.title, status: t.status } : { id: i }; }) });
+
 // GET /api/usage: per session (tokens official, cost estimate), per project per day, the account's limits
 function usageReport() {
   const ss = S.listSessions().filter((s) => s.usage);
@@ -421,6 +482,22 @@ const routes = [
     return [200, { text, spoken }];
   }],
   ["GET", /^\/api\/usage$/, () => [200, usageReport()]],
+  // tickets (docs/tickets/DESIGN.md)
+  ["GET", /^\/api\/tickets$/, (m, req, u) => { const list = tickets.list({ status: u.searchParams.get("status") || undefined }); return [200, { tickets: list, text: ticketTable(list), settings: ticketCfg(), batches: tickets.batches().map(batchView) }]; }],
+  ["GET", /^\/api\/tickets\/batches$/, () => [200, tickets.batches().map(batchView)]],
+  ["POST", /^\/api\/tickets\/plan$/, async (m, req) => { const b = await readBody(req); return [200, ticketd.planNow({ ids: Array.isArray(b.ids) ? b.ids.map(normId) : undefined })]; }],
+  // plan the new ones, then start what may start (the rest stays ready and starts as slots free)
+  ["POST", /^\/api\/tickets\/dispatch$/, async (m, req) => { const b = await readBody(req); const p = ticketd.planNow({ ids: Array.isArray(b.ids) ? b.ids.map(normId) : undefined }); return [200, { plan: p, ...ticketd.dispatchNow() }]; }],
+  ["POST", /^\/api\/tickets\/batches\/(\d+)\/integrate$/, (m) => [200, batchView(ticketd.integrate(Number(m[1])))]],
+  ["GET", /^\/api\/tickets\/([\w-]+)$/, (m) => { const t = tickets.get(m[1]); return [t ? 200 : 404, t || { error: `no ticket ${normId(m[1])}` }]; }],
+  ["POST", /^\/api\/tickets$/, async (m, req) => [200, { tickets: createTickets(await readBody(req)) }]],
+  // update: { status, log, fields: {title, acceptance, touches, depends_on, size, ui, preview, base} }
+  ["POST", /^\/api\/tickets\/([\w-]+)$/, async (m, req) => {
+    const b = await readBody(req);
+    if (b.status && !STATUSES.includes(b.status)) return [400, { error: `status must be one of ${STATUSES.join(", ")}` }];
+    const fields = b.fields && typeof b.fields === "object" ? b.fields : undefined;
+    return [200, tickets.update(m[1], { status: b.status, log: b.log, ...(fields ? { fields } : {}), ...(fields?.depends_on ? { depends_on: fields.depends_on } : {}) }, { by: fromUser(req) ? "user" : "commander" })];
+  }],
   ["GET", /^\/api\/queue$/, () => [200, reviewQueue()]],
   ["POST", /^\/api\/whatsup$/, () => {
     // in digest / quiet mode, what was held comes first
