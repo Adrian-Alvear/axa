@@ -127,7 +127,20 @@
   .card.perm .st { color: var(--amber); } .card.fail .st { color: var(--red); } .card.done .st { color: var(--c); }
   .card.fading { opacity: .35; }
 
-  aside { grid-column: 3; grid-row: 2; border-left: 1px solid var(--line); display: grid; grid-template-rows: auto auto 1fr; min-height: 0; }
+  aside { grid-column: 3; grid-row: 2; border-left: 1px solid var(--line); display: grid; grid-template-rows: auto auto auto 1fr; min-height: 0; }
+  /* the tickets board: one compact row per ticket, grouped by status (hidden while there are none) */
+  #tickets { border-bottom: 1px solid var(--line); padding: 12px 18px 10px; max-height: 32vh; overflow: auto; }
+  #tickets[hidden] { display: none; }
+  #tickets .title { display: flex; justify-content: space-between; gap: 8px; }
+  #ticketsum { letter-spacing: .12em; text-transform: none; } #ticketsum .w { color: var(--st-wait); }
+  .tk { --c: var(--st-idle); display: grid; grid-template-columns: 4.2em 1fr auto; gap: 8px; align-items: baseline; padding: 4px 0 4px 8px; border-left: 3px solid var(--c); margin-bottom: 3px; font-size: 12px; }
+  .tk[data-s=in_progress] { --c: var(--st-work); } .tk[data-s=needs_you] { --c: var(--st-wait); } .tk[data-s=in_review] { --c: var(--line2); }
+  .tk[data-s=done] { --c: var(--st-done); opacity: .75; } .tk[data-s=failed] { --c: var(--red); opacity: .75; }
+  .tk[data-session] { cursor: pointer; } .tk[data-session]:hover .tt { text-decoration: underline; }
+  .tk .ti { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .tk .tt { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tk .ts { color: var(--c); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+  .tkb { color: var(--dim); font-size: 11px; margin: 6px 0 2px; }
 
   /* ---------- sessions list: what needs you first, then what's working, done, idle ---------- */
   #inbox { border-bottom: 1px solid var(--line); padding: 14px 18px 12px; max-height: 40vh; overflow: auto; }
@@ -328,6 +341,7 @@
 </main>
 <aside>
   <section id="inbox"><p class="title"><span>Sessions</span><span id="inboxsum"></span></p><div id="sesslist"></div></section>
+  <section id="tickets" hidden><p class="title"><span>Tickets</span><span id="ticketsum"></span></p><div id="ticketlist"></div></section>
   <section id="detail"></section>
   <section id="feedwrap"><p class="title">Activity</p><div id="feed"></div></section>
 </aside>
@@ -1305,6 +1319,32 @@ $("bell").onclick = async () => {
   $("bell").classList.toggle("on", bellOn);
   try { localStorage.setItem("axa.bell", bellOn ? "1" : "0"); } catch {}
 };
+
+// ---------- tickets board (GET /api/tickets): grouped by status, newest batch first; a click opens its session ----------
+const TK_ORDER = ["needs_you", "in_progress", "in_review", "ready", "new", "done", "failed"];
+const TK_WORD = { needs_you: "needs you", in_progress: "working", in_review: "in review", ready: "queued", new: "new", done: "done", failed: "failed" };
+async function pollTickets() {
+  try {
+    const r = await fetch("/api/tickets");
+    if (r.ok) renderTickets(await r.json());
+  } catch {}
+  setTimeout(pollTickets, 4000);
+}
+function renderTickets(q) {
+  const list = (q.tickets || []).filter((t) => t.status !== "failed" || Date.now() - t.updated < 6 * 3600_000);
+  $("tickets").hidden = !list.length;
+  if (!list.length) return;
+  const n = (s) => list.filter((t) => t.status === s).length;
+  $("ticketsum").innerHTML = [n("needs_you") && `<span class="w">⚠ ${n("needs_you")} need${n("needs_you") > 1 ? "" : "s"} you</span>`, n("in_progress") && `${n("in_progress")} working`, n("ready") && `${n("ready")} queued`, n("in_review") && `${n("in_review")} in review`, n("done") && `${n("done")} done`].filter(Boolean).join(" · ");
+  const sorted = list.slice().sort((a, b) => TK_ORDER.indexOf(a.status) - TK_ORDER.indexOf(b.status) || Number(a.id.slice(2)) - Number(b.id.slice(2)));
+  const batches = (q.batches || []).slice(-3).reverse().map((b) => `<div class="tkb">batch-${b.n} · ${esc(b.state)}${b.checks ? ` · checks ${b.checks.ok ? "pass" : "FAIL"}` : ""}${b.review ? ` · review ${esc(b.review.verdict || "running")}` : ""} · ${esc(b.branch)}</div>`).join("");
+  $("ticketlist").innerHTML = sorted.map((t) => `<div class="tk" data-s="${esc(t.status)}"${t.session ? ` data-session="${esc(t.session)}"` : ""} title="${esc(`${t.id} ${t.title}\n${(t.log || []).slice(-1)[0]?.text || ""}`)}"><span class="ti">${esc(t.id)}</span><span class="tt">${esc(t.title)}</span><span class="ts">${esc(TK_WORD[t.status] || t.status)}</span></div>`).join("") + batches;
+}
+$("ticketlist").onclick = (ev) => {
+  const id = ev.target.closest(".tk")?.dataset.session, p = id && terms.find((x) => x.id === id);
+  if (p) openSession(p);
+};
+pollTickets();
 
 async function pollTerms() { await refreshTerms(); setTimeout(pollTerms, 2000); }
 const pollNow = () => setTimeout(refreshTerms, 400); // after an action: show its effect without waiting for the next poll
